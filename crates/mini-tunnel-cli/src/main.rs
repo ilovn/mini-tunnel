@@ -271,6 +271,13 @@ enum RelayCommand {
             default_value_t = 1_073_741_824
         )]
         max_session_bytes: u64,
+        /// Optional aggregate bytes per second shared by both directions of each TCP session.
+        #[arg(
+            long,
+            env = "MINI_TUNNEL_RELAY_MAX_SESSION_BYTES_PER_SECOND",
+            value_parser = parse_positive_u64
+        )]
+        max_session_bytes_per_second: Option<u64>,
         /// Maximum time to drain active sessions after Ctrl-C before closing them.
         #[arg(
             long,
@@ -727,6 +734,16 @@ fn parse_positive_usize(value: &str) -> Result<usize, String> {
     Ok(parsed)
 }
 
+fn parse_positive_u64(value: &str) -> Result<u64, String> {
+    let parsed = value
+        .parse::<u64>()
+        .map_err(|_| "value must be a positive integer".to_owned())?;
+    if parsed == 0 {
+        return Err("value must be greater than zero".to_owned());
+    }
+    Ok(parsed)
+}
+
 fn validate_relay_metrics_address(address: SocketAddr) -> std::io::Result<()> {
     if address.ip().is_loopback() {
         Ok(())
@@ -810,6 +827,12 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
          # HELP mini_tunnel_relay_bytes_forwarded_total Bytes forwarded across all sessions.\n\
          # TYPE mini_tunnel_relay_bytes_forwarded_total counter\n\
          mini_tunnel_relay_bytes_forwarded_total {}\n\
+         # HELP mini_tunnel_relay_max_session_bytes_per_second Configured aggregate TCP session rate limit; zero means unlimited.\n\
+         # TYPE mini_tunnel_relay_max_session_bytes_per_second gauge\n\
+         mini_tunnel_relay_max_session_bytes_per_second {}\n\
+         # HELP mini_tunnel_relay_rate_limited_bytes_total Bytes forwarded after waiting for a per-session rate token.\n\
+         # TYPE mini_tunnel_relay_rate_limited_bytes_total counter\n\
+         mini_tunnel_relay_rate_limited_bytes_total {}\n\
          # HELP mini_tunnel_udp_relay_active_sessions Paired UDP relay sessions.\n\
          # TYPE mini_tunnel_udp_relay_active_sessions gauge\n\
          mini_tunnel_udp_relay_active_sessions {}\n\
@@ -856,6 +879,8 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
         stats.handshake_failure_classes.io_failures_total,
         stats.handshake_failure_classes.internal_failures_total,
         stats.bytes_forwarded_total,
+        stats.max_session_bytes_per_second,
+        stats.rate_limited_bytes_total,
         udp_stats.active_sessions,
         udp_stats.pending_authentications,
         udp_stats.forwarded_datagrams_total,
@@ -1189,6 +1214,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 udp_auth_rate_per_second,
                 previous_ticket_key,
                 max_session_bytes,
+                max_session_bytes_per_second,
                 shutdown_grace_seconds,
             } => {
                 let key = load_ticket_key(
@@ -1211,6 +1237,11 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     .with_max_session_bytes(max_session_bytes)
                     .with_max_connections(max_connections)
                     .with_max_connections_per_source_ip(max_connections_per_source_ip);
+                if let Some(rate) = max_session_bytes_per_second {
+                    let rate = std::num::NonZeroU64::new(rate)
+                        .ok_or("relay session rate must be greater than zero")?;
+                    config = config.with_max_session_bytes_per_second(rate);
+                }
                 config.shutdown_grace = Duration::from_secs(shutdown_grace_seconds);
                 if let Some(previous) = previous_key {
                     config = config.with_previous_ticket_key(previous);
@@ -9156,6 +9187,40 @@ mod tests {
     }
 
     #[test]
+    fn relay_command_accepts_positive_optional_session_rate() {
+        let cli = Cli::try_parse_from([
+            "mini-tunnel",
+            "relay",
+            "serve",
+            "--max-session-bytes-per-second",
+            "2048",
+        ])
+        .expect("positive session rate parses");
+        let Command::Relay {
+            command:
+                RelayCommand::Serve {
+                    max_session_bytes_per_second,
+                    ..
+                },
+        } = cli.command
+        else {
+            panic!("expected relay serve command");
+        };
+        assert_eq!(max_session_bytes_per_second, Some(2048));
+
+        assert!(
+            Cli::try_parse_from([
+                "mini-tunnel",
+                "relay",
+                "serve",
+                "--max-session-bytes-per-second",
+                "0",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
     fn tunnel_commands_accept_repeated_stun_servers() {
         let cli = Cli::try_parse_from([
             "mini-tunnel",
@@ -10074,6 +10139,8 @@ mod tests {
         assert!(body.contains("mini_tunnel_relay_active_connections 0"));
         assert!(body.contains("mini_tunnel_relay_active_sessions 0"));
         assert!(body.contains("mini_tunnel_relay_bytes_forwarded_total 0"));
+        assert!(body.contains("mini_tunnel_relay_max_session_bytes_per_second 0"));
+        assert!(body.contains("mini_tunnel_relay_rate_limited_bytes_total 0"));
         assert!(body.contains("mini_tunnel_relay_handshake_failures_total 0"));
         assert!(body.contains("mini_tunnel_relay_malformed_protocol_failures_total 0"));
         assert!(body.contains("mini_tunnel_relay_ticket_rejections_total 0"));

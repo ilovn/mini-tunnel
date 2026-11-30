@@ -12,6 +12,7 @@ use std::{
     future::Future,
     io,
     net::{IpAddr, SocketAddr},
+    num::NonZeroU64,
     sync::{
         Arc, Mutex as StdMutex,
         atomic::{AtomicU64, Ordering},
@@ -62,6 +63,8 @@ pub struct RelayConfig {
     pub pair_timeout: Duration,
     /// Aggregate bytes forwarded in both directions before a paired session is closed.
     pub max_session_bytes: u64,
+    /// Optional aggregate bytes-per-second limit shared by both directions of a TCP session.
+    pub max_session_bytes_per_second: Option<NonZeroU64>,
     /// Time to let established sessions finish after stopping new accepts.
     pub shutdown_grace: Duration,
 }
@@ -77,6 +80,10 @@ pub struct RelayStats {
     pub handshake_failures_total: u64,
     pub handshake_failure_classes: RelayHandshakeFailureStats,
     pub bytes_forwarded_total: u64,
+    /// Configured aggregate per-session rate; zero means unlimited.
+    pub max_session_bytes_per_second: u64,
+    /// Bytes forwarded after waiting for a per-session rate token.
+    pub rate_limited_bytes_total: u64,
 }
 
 /// Low-cardinality classifications for failed TCP relay handshakes. These counters never retain
@@ -104,6 +111,7 @@ impl RelayConfig {
             max_pending_sessions: MAX_PENDING_SESSIONS,
             pair_timeout: DEFAULT_PAIR_TIMEOUT,
             max_session_bytes: MAX_SESSION_BYTES,
+            max_session_bytes_per_second: None,
             shutdown_grace: SHUTDOWN_GRACE,
         }
     }
@@ -121,6 +129,13 @@ impl RelayConfig {
     #[must_use]
     pub fn with_max_session_bytes(mut self, max_bytes: u64) -> Self {
         self.max_session_bytes = max_bytes.max(1);
+        self
+    }
+
+    /// Limit aggregate bytes forwarded per second in both directions of each TCP session.
+    #[must_use]
+    pub fn with_max_session_bytes_per_second(mut self, bytes_per_second: NonZeroU64) -> Self {
+        self.max_session_bytes_per_second = Some(bytes_per_second);
         self
     }
 
@@ -157,6 +172,7 @@ struct RelayInner {
     handshake_failures_total: AtomicU64,
     handshake_failure_classes: RelayHandshakeFailureCounters,
     bytes_forwarded_total: AtomicU64,
+    rate_limited_bytes_total: AtomicU64,
     shutdown: watch::Sender<bool>,
 }
 
@@ -314,6 +330,7 @@ impl RelayServer {
                 handshake_failures_total: AtomicU64::new(0),
                 handshake_failure_classes: RelayHandshakeFailureCounters::default(),
                 bytes_forwarded_total: AtomicU64::new(0),
+                rate_limited_bytes_total: AtomicU64::new(0),
                 shutdown,
             }),
         }
@@ -337,6 +354,12 @@ impl RelayServer {
             handshake_failures_total: self.inner.handshake_failures_total.load(Ordering::Relaxed),
             handshake_failure_classes: self.inner.handshake_failure_classes.snapshot(),
             bytes_forwarded_total: self.inner.bytes_forwarded_total.load(Ordering::Relaxed),
+            max_session_bytes_per_second: self
+                .inner
+                .config
+                .max_session_bytes_per_second
+                .map_or(0, NonZeroU64::get),
+            rate_limited_bytes_total: self.inner.rate_limited_bytes_total.load(Ordering::Relaxed),
         }
     }
 
@@ -606,6 +629,17 @@ async fn pair_session(
     } else {
         let started_at = Instant::now();
         let total_bytes = AtomicU64::new(0);
+        let bandwidth_limiter = inner
+            .config
+            .max_session_bytes_per_second
+            .map(SessionBandwidthLimiter::new);
+        let forwarding = SessionForwarding {
+            total_bytes: &total_bytes,
+            max_bytes: inner.config.max_session_bytes,
+            total_forwarded_bytes: &inner.bytes_forwarded_total,
+            bandwidth_limiter: bandwidth_limiter.as_ref(),
+            rate_limited_bytes_total: &inner.rate_limited_bytes_total,
+        };
         let copy = async {
             let (mut first_reader, mut first_writer) = tokio::io::split(&mut first.stream);
             let (mut second_reader, mut second_writer) = tokio::io::split(&mut second.stream);
@@ -615,18 +649,14 @@ async fn pair_session(
                     &mut second_writer,
                     &key.first_device_id,
                     &key.second_device_id,
-                    &total_bytes,
-                    inner.config.max_session_bytes,
-                    &inner.bytes_forwarded_total,
+                    forwarding,
                 ),
                 copy_session_bytes(
                     &mut second_reader,
                     &mut first_writer,
                     &key.second_device_id,
                     &key.first_device_id,
-                    &total_bytes,
-                    inner.config.max_session_bytes,
-                    &inner.bytes_forwarded_total,
+                    forwarding,
                 ),
             )
         };
@@ -693,14 +723,21 @@ async fn wait_for_shutdown(shutdown: &mut watch::Receiver<bool>) {
     }
 }
 
+#[derive(Clone, Copy)]
+struct SessionForwarding<'a> {
+    total_bytes: &'a AtomicU64,
+    max_bytes: u64,
+    total_forwarded_bytes: &'a AtomicU64,
+    bandwidth_limiter: Option<&'a SessionBandwidthLimiter>,
+    rate_limited_bytes_total: &'a AtomicU64,
+}
+
 async fn copy_session_bytes<R, W>(
     reader: &mut R,
     writer: &mut W,
     source_device_id: &str,
     target_device_id: &str,
-    total_bytes: &AtomicU64,
-    max_bytes: u64,
-    total_forwarded_bytes: &AtomicU64,
+    forwarding: SessionForwarding<'_>,
 ) -> io::Result<u64>
 where
     R: tokio::io::AsyncRead + Unpin,
@@ -709,7 +746,9 @@ where
     let mut buffer = vec![0; COPY_BUFFER_SIZE];
     let mut copied = 0_u64;
     loop {
-        let remaining = max_bytes.saturating_sub(total_bytes.load(Ordering::Relaxed));
+        let remaining = forwarding
+            .max_bytes
+            .saturating_sub(forwarding.total_bytes.load(Ordering::Relaxed));
         if remaining == 0 {
             return Err(io::Error::other("relay session byte limit reached"));
         }
@@ -726,15 +765,122 @@ where
             tokio::io::AsyncWriteExt::shutdown(writer).await?;
             return Ok(copied);
         }
-        let allowed = reserve_session_bytes(total_bytes, length as u64, max_bytes);
+        let allowed =
+            reserve_session_bytes(forwarding.total_bytes, length as u64, forwarding.max_bytes);
         if allowed > 0 {
+            let was_rate_limited = if let Some(limiter) = forwarding.bandwidth_limiter {
+                limiter.acquire(allowed as u64).await
+            } else {
+                false
+            };
             tokio::io::AsyncWriteExt::write_all(writer, &buffer[..allowed]).await?;
             copied = copied.saturating_add(allowed as u64);
-            total_forwarded_bytes.fetch_add(allowed as u64, Ordering::Relaxed);
+            forwarding
+                .total_forwarded_bytes
+                .fetch_add(allowed as u64, Ordering::Relaxed);
+            if was_rate_limited {
+                forwarding
+                    .rate_limited_bytes_total
+                    .fetch_add(allowed as u64, Ordering::Relaxed);
+            }
         }
         if allowed < length {
             return Err(io::Error::other("relay session byte limit reached"));
         }
+    }
+}
+
+const TOKEN_NANOS_PER_SECOND: u128 = 1_000_000_000;
+const MAX_SESSION_RATE_BURST_BYTES: u64 = 64 * 1024;
+
+/// Shared by the two copy directions of exactly one paired TCP session.
+struct SessionBandwidthLimiter {
+    rate_bytes_per_second: NonZeroU64,
+    bucket: Mutex<TokenBucket>,
+}
+
+impl SessionBandwidthLimiter {
+    fn new(rate_bytes_per_second: NonZeroU64) -> Self {
+        let now = Instant::now();
+        let burst_bytes = rate_bytes_per_second
+            .get()
+            .min(MAX_SESSION_RATE_BURST_BYTES);
+        Self {
+            rate_bytes_per_second,
+            bucket: Mutex::new(TokenBucket::new(rate_bytes_per_second, burst_bytes, now)),
+        }
+    }
+
+    /// Reserves bytes before sleeping so opposite directions share one aggregate schedule.
+    /// Cancellation can leave debt only in this session's bucket; the session owns and drops it.
+    async fn acquire(&self, bytes: u64) -> bool {
+        let wait =
+            self.bucket
+                .lock()
+                .await
+                .reserve_at(Instant::now(), bytes, self.rate_bytes_per_second);
+        if wait.is_zero() {
+            return false;
+        }
+        tokio::time::sleep(wait).await;
+        true
+    }
+}
+
+/// Integer token-bucket accounting. Negative tokens represent bytes already reserved by
+/// concurrent directions and produce strictly ordered wake-up times without sleeping under lock.
+struct TokenBucket {
+    burst_bytes: u64,
+    tokens: i128,
+    last_refill: Instant,
+    refill_remainder: u128,
+}
+
+impl TokenBucket {
+    fn new(rate_bytes_per_second: NonZeroU64, burst_bytes: u64, now: Instant) -> Self {
+        let burst_bytes = burst_bytes.max(1);
+        debug_assert!(burst_bytes <= rate_bytes_per_second.get());
+        Self {
+            burst_bytes,
+            tokens: i128::from(burst_bytes),
+            last_refill: now,
+            refill_remainder: 0,
+        }
+    }
+
+    fn reserve_at(
+        &mut self,
+        now: Instant,
+        requested_bytes: u64,
+        rate_bytes_per_second: NonZeroU64,
+    ) -> Duration {
+        let elapsed_nanos = now.saturating_duration_since(self.last_refill).as_nanos();
+        let scaled_refill = elapsed_nanos
+            .saturating_mul(u128::from(rate_bytes_per_second.get()))
+            .saturating_add(self.refill_remainder);
+        let refill_bytes = scaled_refill / TOKEN_NANOS_PER_SECOND;
+        self.refill_remainder = scaled_refill % TOKEN_NANOS_PER_SECOND;
+        let refill_bytes = i128::try_from(refill_bytes).unwrap_or(i128::MAX);
+        self.tokens = self
+            .tokens
+            .saturating_add(refill_bytes)
+            .min(i128::from(self.burst_bytes));
+        if self.tokens == i128::from(self.burst_bytes) {
+            self.refill_remainder = 0;
+        }
+        self.last_refill = now;
+        self.tokens = self.tokens.saturating_sub(i128::from(requested_bytes));
+        if self.tokens >= 0 {
+            return Duration::ZERO;
+        }
+
+        let debt = self.tokens.unsigned_abs();
+        let numerator = debt
+            .saturating_mul(TOKEN_NANOS_PER_SECOND)
+            .saturating_sub(self.refill_remainder);
+        let rate = u128::from(rate_bytes_per_second.get());
+        let wait_nanos = numerator.saturating_add(rate - 1) / rate;
+        Duration::from_nanos(u64::try_from(wait_nanos).unwrap_or(u64::MAX))
     }
 }
 
@@ -869,6 +1015,98 @@ mod tests {
 
     fn identity(seed: u8) -> SigningKey {
         SigningKey::from_bytes(&[seed; 32])
+    }
+
+    #[test]
+    fn session_bandwidth_bucket_allows_burst_then_refills_at_configured_rate() {
+        let started = Instant::now();
+        let rate = NonZeroU64::new(10).expect("nonzero rate");
+        let mut bucket = TokenBucket::new(rate, 8, started);
+
+        assert_eq!(bucket.reserve_at(started, 8, rate), Duration::ZERO);
+        assert_eq!(
+            bucket.reserve_at(started, 1, rate),
+            Duration::from_millis(100)
+        );
+
+        let mut fractional_refill = TokenBucket::new(rate, 8, started);
+        assert_eq!(
+            fractional_refill.reserve_at(started, 8, rate),
+            Duration::ZERO
+        );
+        assert_eq!(
+            fractional_refill.reserve_at(started, 1, rate),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            fractional_refill.reserve_at(started + Duration::from_millis(50), 1, rate),
+            Duration::from_millis(150)
+        );
+
+        let mut refill = TokenBucket::new(rate, 8, started);
+        assert_eq!(refill.reserve_at(started, 8, rate), Duration::ZERO);
+        assert_eq!(
+            refill.reserve_at(started + Duration::from_millis(500), 5, rate),
+            Duration::ZERO
+        );
+        assert_eq!(
+            refill.reserve_at(started + Duration::from_millis(500), 1, rate),
+            Duration::from_millis(100)
+        );
+    }
+
+    #[test]
+    fn both_relay_directions_reserve_from_one_ordered_session_budget() {
+        let started = Instant::now();
+        let rate = NonZeroU64::new(10).expect("nonzero rate");
+        let mut shared = TokenBucket::new(rate, 8, started);
+        assert_eq!(shared.reserve_at(started, 8, rate), Duration::ZERO);
+
+        // Requests from opposite directions share the same state, so the second cannot
+        // receive another independent burst.
+        assert_eq!(
+            shared.reserve_at(started, 4, rate),
+            Duration::from_millis(400)
+        );
+        assert_eq!(
+            shared.reserve_at(started, 4, rate),
+            Duration::from_millis(800)
+        );
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_waiter_does_not_hold_the_lock_or_affect_another_session() {
+        let rate = NonZeroU64::new(10).expect("nonzero rate");
+        let closing_session = Arc::new(SessionBandwidthLimiter::new(rate));
+        assert!(!closing_session.acquire(10).await);
+        let waiting_session = Arc::clone(&closing_session);
+        let waiter = tokio::spawn(async move { waiting_session.acquire(1).await });
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if closing_session
+                    .bucket
+                    .try_lock()
+                    .is_ok_and(|bucket| bucket.tokens < 0)
+                {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("waiter should reserve tokens before sleeping");
+        assert!(closing_session.bucket.try_lock().is_ok());
+        waiter.abort();
+        assert!(
+            waiter
+                .await
+                .expect_err("waiter is cancelled")
+                .is_cancelled()
+        );
+
+        let next_session = SessionBandwidthLimiter::new(rate);
+        assert!(!next_session.acquire(10).await);
     }
 
     #[test]
@@ -1550,6 +1788,55 @@ mod tests {
                 .await
                 .expect("relay should close when shared budget is exhausted");
         assert!(result.is_err());
+        relay_task.abort();
+    }
+
+    #[tokio::test]
+    async fn configured_session_rate_is_shared_by_both_forwarding_directions() {
+        let key = [29; 32];
+        let a = identity(28);
+        let b = identity(29);
+        let ticket_a = issue_relay_ticket(&key, &claims(&a, &b, 60)).expect("ticket A");
+        let ticket_b = issue_relay_ticket(&key, &claims(&b, &a, 61)).expect("ticket B");
+        let listener = TcpListener::bind(("127.0.0.1", 0))
+            .await
+            .expect("bind relay");
+        let address = listener.local_addr().expect("relay address");
+        let mut config = RelayConfig::new(key)
+            .with_max_session_bytes_per_second(NonZeroU64::new(4).expect("nonzero rate"));
+        config.pair_timeout = Duration::from_secs(2);
+        let relay = RelayServer::new(config);
+        let observed_relay = relay.clone();
+        let relay_task = tokio::spawn(async move { relay.run(listener).await });
+
+        let mut stream_a = connect_and_authenticate(address, &ticket_a, &a).await;
+        let mut stream_b = connect_and_authenticate(address, &ticket_b, &b).await;
+        assert_eq!(stream_a.read_u8().await.expect("A ready"), RELAY_READY);
+        assert_eq!(stream_b.read_u8().await.expect("B ready"), RELAY_READY);
+        stream_a.write_all(b"from-a").await.expect("write from A");
+        stream_b.write_all(b"from-b").await.expect("write from B");
+
+        let (from_a, from_b) = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut from_a = [0; 6];
+            let mut from_b = [0; 6];
+            tokio::try_join!(
+                stream_b.read_exact(&mut from_a),
+                stream_a.read_exact(&mut from_b)
+            )?;
+            io::Result::Ok((from_a, from_b))
+        })
+        .await
+        .expect("rate-limited session should forward within the bound")
+        .expect("read both relay directions");
+        assert_eq!(&from_a, b"from-a");
+        assert_eq!(&from_b, b"from-b");
+
+        let stats = observed_relay.stats().await;
+        assert_eq!(stats.max_session_bytes_per_second, 4);
+        assert!(stats.rate_limited_bytes_total >= 6);
+        assert_eq!(stats.bytes_forwarded_total, 12);
+        drop(stream_a);
+        drop(stream_b);
         relay_task.abort();
     }
 
