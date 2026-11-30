@@ -65,6 +65,10 @@ pub struct RelayConfig {
     pub max_session_bytes: u64,
     /// Optional aggregate bytes-per-second limit shared by both directions of a TCP session.
     pub max_session_bytes_per_second: Option<NonZeroU64>,
+    /// Optional aggregate bytes-per-second limit shared by all sessions in one network.
+    pub max_network_bytes_per_second: Option<NonZeroU64>,
+    /// Optional aggregate bytes-per-second limit shared by all sessions for one network device.
+    pub max_device_bytes_per_second: Option<NonZeroU64>,
     /// Time to let established sessions finish after stopping new accepts.
     pub shutdown_grace: Duration,
 }
@@ -82,7 +86,11 @@ pub struct RelayStats {
     pub bytes_forwarded_total: u64,
     /// Configured aggregate per-session rate; zero means unlimited.
     pub max_session_bytes_per_second: u64,
-    /// Bytes forwarded after waiting for a per-session rate token.
+    /// Configured aggregate per-network rate; zero means unlimited.
+    pub max_network_bytes_per_second: u64,
+    /// Configured aggregate per-device rate; zero means unlimited.
+    pub max_device_bytes_per_second: u64,
+    /// Bytes forwarded after waiting for any configured bandwidth quota.
     pub rate_limited_bytes_total: u64,
 }
 
@@ -112,6 +120,8 @@ impl RelayConfig {
             pair_timeout: DEFAULT_PAIR_TIMEOUT,
             max_session_bytes: MAX_SESSION_BYTES,
             max_session_bytes_per_second: None,
+            max_network_bytes_per_second: None,
+            max_device_bytes_per_second: None,
             shutdown_grace: SHUTDOWN_GRACE,
         }
     }
@@ -136,6 +146,20 @@ impl RelayConfig {
     #[must_use]
     pub fn with_max_session_bytes_per_second(mut self, bytes_per_second: NonZeroU64) -> Self {
         self.max_session_bytes_per_second = Some(bytes_per_second);
+        self
+    }
+
+    /// Limit aggregate bytes forwarded per second across all sessions in each network.
+    #[must_use]
+    pub fn with_max_network_bytes_per_second(mut self, bytes_per_second: NonZeroU64) -> Self {
+        self.max_network_bytes_per_second = Some(bytes_per_second);
+        self
+    }
+
+    /// Limit aggregate bytes forwarded per second across all sessions for each network device.
+    #[must_use]
+    pub fn with_max_device_bytes_per_second(mut self, bytes_per_second: NonZeroU64) -> Self {
+        self.max_device_bytes_per_second = Some(bytes_per_second);
         self
     }
 
@@ -173,6 +197,7 @@ struct RelayInner {
     handshake_failure_classes: RelayHandshakeFailureCounters,
     bytes_forwarded_total: AtomicU64,
     rate_limited_bytes_total: AtomicU64,
+    shared_bandwidth: Arc<SharedBandwidthRegistry>,
     shutdown: watch::Sender<bool>,
 }
 
@@ -308,6 +333,10 @@ impl RelayServer {
     #[must_use]
     pub fn new(config: RelayConfig) -> Self {
         let max_connections = config.max_connections.max(1);
+        let shared_bandwidth = Arc::new(SharedBandwidthRegistry::new(
+            config.max_network_bytes_per_second,
+            config.max_device_bytes_per_second,
+        ));
         let source_limit = config
             .max_connections_per_source_ip
             .max(1)
@@ -331,6 +360,7 @@ impl RelayServer {
                 handshake_failure_classes: RelayHandshakeFailureCounters::default(),
                 bytes_forwarded_total: AtomicU64::new(0),
                 rate_limited_bytes_total: AtomicU64::new(0),
+                shared_bandwidth,
                 shutdown,
             }),
         }
@@ -358,6 +388,16 @@ impl RelayServer {
                 .inner
                 .config
                 .max_session_bytes_per_second
+                .map_or(0, NonZeroU64::get),
+            max_network_bytes_per_second: self
+                .inner
+                .config
+                .max_network_bytes_per_second
+                .map_or(0, NonZeroU64::get),
+            max_device_bytes_per_second: self
+                .inner
+                .config
+                .max_device_bytes_per_second
                 .map_or(0, NonZeroU64::get),
             rate_limited_bytes_total: self.inner.rate_limited_bytes_total.load(Ordering::Relaxed),
         }
@@ -629,15 +669,12 @@ async fn pair_session(
     } else {
         let started_at = Instant::now();
         let total_bytes = AtomicU64::new(0);
-        let bandwidth_limiter = inner
-            .config
-            .max_session_bytes_per_second
-            .map(SessionBandwidthLimiter::new);
+        let bandwidth_limits = SessionBandwidthLimits::new(&inner, &first.claims, &second.claims);
         let forwarding = SessionForwarding {
             total_bytes: &total_bytes,
             max_bytes: inner.config.max_session_bytes,
             total_forwarded_bytes: &inner.bytes_forwarded_total,
-            bandwidth_limiter: bandwidth_limiter.as_ref(),
+            bandwidth_limits: &bandwidth_limits,
             rate_limited_bytes_total: &inner.rate_limited_bytes_total,
         };
         let copy = async {
@@ -728,7 +765,7 @@ struct SessionForwarding<'a> {
     total_bytes: &'a AtomicU64,
     max_bytes: u64,
     total_forwarded_bytes: &'a AtomicU64,
-    bandwidth_limiter: Option<&'a SessionBandwidthLimiter>,
+    bandwidth_limits: &'a SessionBandwidthLimits,
     rate_limited_bytes_total: &'a AtomicU64,
 }
 
@@ -768,11 +805,10 @@ where
         let allowed =
             reserve_session_bytes(forwarding.total_bytes, length as u64, forwarding.max_bytes);
         if allowed > 0 {
-            let was_rate_limited = if let Some(limiter) = forwarding.bandwidth_limiter {
-                limiter.acquire(allowed as u64).await
-            } else {
-                false
-            };
+            let was_rate_limited = forwarding
+                .bandwidth_limits
+                .acquire(source_device_id, target_device_id, allowed as u64)
+                .await;
             tokio::io::AsyncWriteExt::write_all(writer, &buffer[..allowed]).await?;
             copied = copied.saturating_add(allowed as u64);
             forwarding
@@ -791,20 +827,18 @@ where
 }
 
 const TOKEN_NANOS_PER_SECOND: u128 = 1_000_000_000;
-const MAX_SESSION_RATE_BURST_BYTES: u64 = 64 * 1024;
+const MAX_RATE_BURST_BYTES: u64 = 64 * 1024;
 
-/// Shared by the two copy directions of exactly one paired TCP session.
-struct SessionBandwidthLimiter {
+/// Token bucket state for one independently scoped session, network, or device quota.
+struct BandwidthRateLimiter {
     rate_bytes_per_second: NonZeroU64,
     bucket: Mutex<TokenBucket>,
 }
 
-impl SessionBandwidthLimiter {
+impl BandwidthRateLimiter {
     fn new(rate_bytes_per_second: NonZeroU64) -> Self {
         let now = Instant::now();
-        let burst_bytes = rate_bytes_per_second
-            .get()
-            .min(MAX_SESSION_RATE_BURST_BYTES);
+        let burst_bytes = rate_bytes_per_second.get().min(MAX_RATE_BURST_BYTES);
         Self {
             rate_bytes_per_second,
             bucket: Mutex::new(TokenBucket::new(rate_bytes_per_second, burst_bytes, now)),
@@ -881,6 +915,182 @@ impl TokenBucket {
         let rate = u128::from(rate_bytes_per_second.get());
         let wait_nanos = numerator.saturating_add(rate - 1) / rate;
         Duration::from_nanos(u64::try_from(wait_nanos).unwrap_or(u64::MAX))
+    }
+}
+
+struct SessionBandwidthLimits {
+    session: Option<BandwidthRateLimiter>,
+    shared: Option<SharedRateLimitLease>,
+}
+
+impl SessionBandwidthLimits {
+    fn new(inner: &RelayInner, first: &RelayTicketClaims, second: &RelayTicketClaims) -> Self {
+        Self {
+            session: inner
+                .config
+                .max_session_bytes_per_second
+                .map(BandwidthRateLimiter::new),
+            shared: inner.shared_bandwidth.lease(first, second),
+        }
+    }
+
+    async fn acquire(&self, source_device_id: &str, target_device_id: &str, bytes: u64) -> bool {
+        let mut was_rate_limited = false;
+        if let Some(limiter) = &self.session {
+            was_rate_limited |= limiter.acquire(bytes).await;
+        }
+        if let Some(shared) = &self.shared {
+            was_rate_limited |= shared
+                .acquire(source_device_id, target_device_id, bytes)
+                .await;
+        }
+        was_rate_limited
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum SharedRateLimitKey {
+    Network(String),
+    Device {
+        network_id: String,
+        device_id: String,
+    },
+}
+
+struct SharedRateLimitEntry {
+    limiter: Arc<BandwidthRateLimiter>,
+    active_sessions: usize,
+}
+
+/// Shared rate buckets are retained only while at least one paired session uses their key.
+struct SharedBandwidthRegistry {
+    network_rate: Option<NonZeroU64>,
+    device_rate: Option<NonZeroU64>,
+    entries: StdMutex<HashMap<SharedRateLimitKey, SharedRateLimitEntry>>,
+}
+
+impl SharedBandwidthRegistry {
+    fn new(network_rate: Option<NonZeroU64>, device_rate: Option<NonZeroU64>) -> Self {
+        Self {
+            network_rate,
+            device_rate,
+            entries: StdMutex::new(HashMap::new()),
+        }
+    }
+
+    fn lease(
+        self: &Arc<Self>,
+        first: &RelayTicketClaims,
+        second: &RelayTicketClaims,
+    ) -> Option<SharedRateLimitLease> {
+        if self.network_rate.is_none() && self.device_rate.is_none() {
+            return None;
+        }
+        debug_assert_eq!(first.network_id, second.network_id);
+
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut keys = Vec::with_capacity(3);
+        let network_limiter = self.network_rate.map(|rate| {
+            let key = SharedRateLimitKey::Network(first.network_id.clone());
+            let limiter = acquire_shared_limiter(&mut entries, &key, rate);
+            keys.push(key);
+            limiter
+        });
+        let mut device_limiters = HashMap::with_capacity(2);
+        if let Some(rate) = self.device_rate {
+            for device_id in [
+                first.source_device_id.as_str(),
+                first.target_device_id.as_str(),
+            ] {
+                let key = SharedRateLimitKey::Device {
+                    network_id: first.network_id.clone(),
+                    device_id: device_id.to_owned(),
+                };
+                if keys.contains(&key) {
+                    continue;
+                }
+                let limiter = acquire_shared_limiter(&mut entries, &key, rate);
+                keys.push(key);
+                device_limiters.insert(device_id.to_owned(), limiter);
+            }
+        }
+        drop(entries);
+        Some(SharedRateLimitLease {
+            registry: Arc::clone(self),
+            keys,
+            network_limiter,
+            device_limiters,
+        })
+    }
+}
+
+fn acquire_shared_limiter(
+    entries: &mut HashMap<SharedRateLimitKey, SharedRateLimitEntry>,
+    key: &SharedRateLimitKey,
+    rate: NonZeroU64,
+) -> Arc<BandwidthRateLimiter> {
+    if let Some(entry) = entries.get_mut(key) {
+        entry.active_sessions = entry.active_sessions.saturating_add(1);
+        return Arc::clone(&entry.limiter);
+    }
+    let limiter = Arc::new(BandwidthRateLimiter::new(rate));
+    entries.insert(
+        key.clone(),
+        SharedRateLimitEntry {
+            limiter: Arc::clone(&limiter),
+            active_sessions: 1,
+        },
+    );
+    limiter
+}
+
+struct SharedRateLimitLease {
+    registry: Arc<SharedBandwidthRegistry>,
+    keys: Vec<SharedRateLimitKey>,
+    network_limiter: Option<Arc<BandwidthRateLimiter>>,
+    device_limiters: HashMap<String, Arc<BandwidthRateLimiter>>,
+}
+
+impl SharedRateLimitLease {
+    async fn acquire(&self, source_device_id: &str, target_device_id: &str, bytes: u64) -> bool {
+        let mut was_rate_limited = false;
+        if let Some(limiter) = &self.network_limiter {
+            was_rate_limited |= limiter.acquire(bytes).await;
+        }
+        for device_id in [source_device_id, target_device_id] {
+            if let Some(limiter) = self.device_limiters.get(device_id) {
+                was_rate_limited |= limiter.acquire(bytes).await;
+            }
+        }
+        was_rate_limited
+    }
+}
+
+impl Drop for SharedRateLimitLease {
+    fn drop(&mut self) {
+        let mut entries = self
+            .registry
+            .entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for key in &self.keys {
+            let should_remove = if let Some(entry) = entries.get_mut(key) {
+                if entry.active_sessions <= 1 {
+                    true
+                } else {
+                    entry.active_sessions -= 1;
+                    false
+                }
+            } else {
+                false
+            };
+            if should_remove {
+                entries.remove(key);
+            }
+        }
     }
 }
 
@@ -1077,7 +1287,7 @@ mod tests {
     #[tokio::test]
     async fn cancelling_a_waiter_does_not_hold_the_lock_or_affect_another_session() {
         let rate = NonZeroU64::new(10).expect("nonzero rate");
-        let closing_session = Arc::new(SessionBandwidthLimiter::new(rate));
+        let closing_session = Arc::new(BandwidthRateLimiter::new(rate));
         assert!(!closing_session.acquire(10).await);
         let waiting_session = Arc::clone(&closing_session);
         let waiter = tokio::spawn(async move { waiting_session.acquire(1).await });
@@ -1105,7 +1315,7 @@ mod tests {
                 .is_cancelled()
         );
 
-        let next_session = SessionBandwidthLimiter::new(rate);
+        let next_session = BandwidthRateLimiter::new(rate);
         assert!(!next_session.acquire(10).await);
     }
 
@@ -1210,6 +1420,165 @@ mod tests {
         }
     }
 
+    fn pair_claims(
+        source: &SigningKey,
+        target: &SigningKey,
+        network_id: &str,
+        session_id: u8,
+        ticket_id: u8,
+    ) -> (RelayTicketClaims, RelayTicketClaims) {
+        let mut source_claims = claims(source, target, ticket_id);
+        source_claims.network_id = network_id.to_owned();
+        source_claims.session_id = [session_id; 16];
+        let mut target_claims = claims(target, source, ticket_id.wrapping_add(1));
+        target_claims.network_id = network_id.to_owned();
+        target_claims.session_id = [session_id; 16];
+        (source_claims, target_claims)
+    }
+
+    fn reserve_limiter_at(limiter: &BandwidthRateLimiter, now: Instant, bytes: u64) -> Duration {
+        limiter
+            .bucket
+            .try_lock()
+            .expect("test owns limiter bucket")
+            .reserve_at(now, bytes, limiter.rate_bytes_per_second)
+    }
+
+    #[test]
+    fn relay_bandwidth_quotas_are_unlimited_by_default() {
+        let config = RelayConfig::new([80; 32]);
+        assert_eq!(config.max_session_bytes_per_second, None);
+        assert_eq!(config.max_network_bytes_per_second, None);
+        assert_eq!(config.max_device_bytes_per_second, None);
+    }
+
+    #[test]
+    fn shared_rate_buckets_are_aggregated_namespaced_and_released_with_sessions() {
+        let rate = NonZeroU64::new(8).expect("nonzero rate");
+        let registry = Arc::new(SharedBandwidthRegistry::new(Some(rate), Some(rate)));
+        let a = identity(81);
+        let b = identity(82);
+        let c = identity(83);
+        let (a_to_b, b_to_a) = pair_claims(&a, &b, "network-one", 1, 1);
+        let (a_to_c, c_to_a) = pair_claims(&a, &c, "network-one", 2, 3);
+        let (a_to_b_other_network, b_to_a_other_network) = pair_claims(&a, &b, "network-two", 3, 5);
+
+        let first = registry.lease(&a_to_b, &b_to_a).expect("first quota lease");
+        let second = registry
+            .lease(&a_to_c, &c_to_a)
+            .expect("second quota lease");
+        let other_network = registry
+            .lease(&a_to_b_other_network, &b_to_a_other_network)
+            .expect("other-network quota lease");
+
+        let first_network = first.network_limiter.as_ref().expect("network limiter");
+        let second_network = second.network_limiter.as_ref().expect("network limiter");
+        let isolated_network = other_network
+            .network_limiter
+            .as_ref()
+            .expect("other network limiter");
+        assert!(Arc::ptr_eq(first_network, second_network));
+        assert!(!Arc::ptr_eq(first_network, isolated_network));
+
+        let first_a = first.device_limiters.get(&a_to_b.source_device_id).unwrap();
+        let second_a = second
+            .device_limiters
+            .get(&a_to_c.source_device_id)
+            .unwrap();
+        let first_b = first.device_limiters.get(&a_to_b.target_device_id).unwrap();
+        let second_c = second
+            .device_limiters
+            .get(&a_to_c.target_device_id)
+            .unwrap();
+        let other_network_a = other_network
+            .device_limiters
+            .get(&a_to_b_other_network.source_device_id)
+            .unwrap();
+        let other_network_b = other_network
+            .device_limiters
+            .get(&a_to_b_other_network.target_device_id)
+            .unwrap();
+        assert!(Arc::ptr_eq(first_a, second_a));
+        assert!(!Arc::ptr_eq(first_b, second_c));
+        assert!(!Arc::ptr_eq(first_b, other_network_b));
+        assert!(!Arc::ptr_eq(first_a, other_network_a));
+
+        // A network bucket and a per-device bucket each grant only one shared burst, including
+        // reservations made by another session (and thus the opposite relay copy direction).
+        // Use an instant before both buckets were created so there is no fractional refill
+        // between deterministic reservations.
+        let now = Instant::now() - Duration::from_secs(1);
+        assert_eq!(reserve_limiter_at(first_network, now, 8), Duration::ZERO);
+        assert_eq!(
+            reserve_limiter_at(second_network, now, 1),
+            Duration::from_millis(125)
+        );
+        assert_eq!(reserve_limiter_at(first_a, now, 8), Duration::ZERO);
+        assert_eq!(
+            reserve_limiter_at(second_a, now, 1),
+            Duration::from_millis(125)
+        );
+
+        assert_eq!(registry.entries.lock().unwrap().len(), 7);
+        drop(first);
+        let entries = registry.entries.lock().unwrap();
+        assert_eq!(entries.len(), 6);
+        assert!(!entries.contains_key(&SharedRateLimitKey::Device {
+            network_id: "network-one".to_owned(),
+            device_id: a_to_b.target_device_id.clone(),
+        }));
+        drop(entries);
+        drop(second);
+        drop(other_network);
+        assert!(registry.entries.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn shared_rate_lease_releases_registry_state_when_owner_is_cancelled() {
+        let rate = NonZeroU64::new(1).expect("nonzero rate");
+        let registry = Arc::new(SharedBandwidthRegistry::new(Some(rate), Some(rate)));
+        let a = identity(86);
+        let b = identity(87);
+        let (a_to_b, b_to_a) = pair_claims(&a, &b, "network-one", 5, 9);
+        let lease = registry.lease(&a_to_b, &b_to_a).expect("quota lease");
+        assert_eq!(registry.entries.lock().unwrap().len(), 3);
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let owner = tokio::spawn(async move {
+            let _lease = lease;
+            let _ = started_tx.send(());
+            std::future::pending::<()>().await;
+        });
+        started_rx.await.expect("lease owner started");
+        owner.abort();
+        assert!(owner.await.expect_err("owner was cancelled").is_cancelled());
+        assert!(registry.entries.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn shared_device_quota_applies_when_traffic_direction_reverses() {
+        let rate = NonZeroU64::new(1).expect("nonzero rate");
+        let registry = Arc::new(SharedBandwidthRegistry::new(None, Some(rate)));
+        let a = identity(84);
+        let b = identity(85);
+        let (a_to_b, b_to_a) = pair_claims(&a, &b, "network-one", 4, 7);
+        let lease = registry.lease(&a_to_b, &b_to_a).expect("quota lease");
+
+        assert!(
+            !lease
+                .acquire(&a_to_b.source_device_id, &a_to_b.target_device_id, 1)
+                .await
+        );
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(4),
+                lease.acquire(&a_to_b.target_device_id, &a_to_b.source_device_id, 1)
+            )
+            .await
+            .expect("reverse direction remains bounded")
+        );
+    }
+
     async fn connect_and_authenticate(
         relay: SocketAddr,
         ticket: &str,
@@ -1247,6 +1616,118 @@ mod tests {
         message.fill(0);
         stream.write_all(&signature).await.expect("write proof");
         stream
+    }
+
+    async fn connect_pair(
+        relay: SocketAddr,
+        key: &[u8; 32],
+        first_identity: &SigningKey,
+        second_identity: &SigningKey,
+        network_id: &str,
+        session_id: u8,
+        ticket_id: u8,
+    ) -> (TcpStream, TcpStream) {
+        let (first_claims, second_claims) = pair_claims(
+            first_identity,
+            second_identity,
+            network_id,
+            session_id,
+            ticket_id,
+        );
+        let first_ticket = issue_relay_ticket(key, &first_claims).expect("first relay ticket");
+        let second_ticket = issue_relay_ticket(key, &second_claims).expect("second relay ticket");
+        let mut first = connect_and_authenticate(relay, &first_ticket, first_identity).await;
+        let mut second = connect_and_authenticate(relay, &second_ticket, second_identity).await;
+        assert_eq!(first.read_u8().await.expect("first ready"), RELAY_READY);
+        assert_eq!(second.read_u8().await.expect("second ready"), RELAY_READY);
+        (first, second)
+    }
+
+    #[tokio::test]
+    async fn shared_network_quota_limits_concurrent_tcp_sessions() {
+        let key = [88; 32];
+        let rate = NonZeroU64::new(6).expect("nonzero rate");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind relay");
+        let address = listener.local_addr().expect("relay address");
+        let relay = RelayServer::new(RelayConfig::new(key).with_max_network_bytes_per_second(rate));
+        let observed_relay = relay.clone();
+        let relay_task = tokio::spawn(async move { relay.run(listener).await });
+
+        let a = identity(88);
+        let b = identity(89);
+        let c = identity(90);
+        let d = identity(91);
+        let (mut stream_a, mut stream_b) =
+            connect_pair(address, &key, &a, &b, "shared-net", 1, 1).await;
+        let (mut stream_c, mut stream_d) =
+            connect_pair(address, &key, &c, &d, "shared-net", 2, 3).await;
+        stream_a
+            .write_all(b"from-a")
+            .await
+            .expect("write A payload");
+        stream_c
+            .write_all(b"from-c")
+            .await
+            .expect("write C payload");
+
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let mut from_a = [0; 6];
+            let mut from_c = [0; 6];
+            tokio::try_join!(
+                stream_b.read_exact(&mut from_a),
+                stream_d.read_exact(&mut from_c)
+            )?;
+            io::Result::Ok((from_a, from_c))
+        })
+        .await
+        .expect("both concurrent sessions should forward within the bound")
+        .expect("read payloads");
+        assert!(observed_relay.stats().await.rate_limited_bytes_total >= 6);
+        drop((stream_a, stream_b, stream_c, stream_d));
+        relay_task.abort();
+    }
+
+    #[tokio::test]
+    async fn shared_device_quota_limits_concurrent_sessions_for_the_same_device() {
+        let key = [92; 32];
+        let rate = NonZeroU64::new(6).expect("nonzero rate");
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind relay");
+        let address = listener.local_addr().expect("relay address");
+        let relay = RelayServer::new(RelayConfig::new(key).with_max_device_bytes_per_second(rate));
+        let observed_relay = relay.clone();
+        let relay_task = tokio::spawn(async move { relay.run(listener).await });
+
+        let a = identity(92);
+        let b = identity(93);
+        let c = identity(94);
+        let (mut stream_a, mut stream_b) =
+            connect_pair(address, &key, &a, &b, "shared-net", 3, 5).await;
+        let (mut stream_c, mut stream_b2) =
+            connect_pair(address, &key, &c, &b, "shared-net", 4, 7).await;
+        stream_a
+            .write_all(b"from-a")
+            .await
+            .expect("write A payload");
+        stream_c
+            .write_all(b"from-c")
+            .await
+            .expect("write C payload");
+
+        tokio::time::timeout(Duration::from_secs(4), async {
+            let mut from_a = [0; 6];
+            let mut from_c = [0; 6];
+            tokio::try_join!(
+                stream_b.read_exact(&mut from_a),
+                stream_b2.read_exact(&mut from_c)
+            )?;
+            io::Result::Ok((from_a, from_c))
+        })
+        .await
+        .expect("both concurrent sessions should forward within the bound")
+        .expect("read payloads");
+        assert!(observed_relay.stats().await.rate_limited_bytes_total >= 6);
+        drop((stream_a, stream_b, stream_c, stream_b2));
+        relay_task.abort();
     }
 
     async fn pending_connection(
