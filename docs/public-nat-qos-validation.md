@@ -2,6 +2,16 @@
 
 Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy verifies packet rewriting and session behavior, but it does not establish interoperability across public NATs. The VPS, domestic NAT, Windows, and cross-border runs below are individual topology samples; they do not complete the broader NAT/QoS matrix.
 
+### Current-main three-peer domestic mesh (2026-12-01)
+
+- All three Linux peers used the SHA-256 and Sigstore verified release artifact for source `92a5fa28ba7d8513852806e7f7c42ab0a9d362e9` from [release staging run 46476109084](https://github.com/ilovn/mini-tunnel/actions/runs/46476109084). Guangzhou↔NAT-A used authenticated Relay/TLS; Guangzhou↔NAT-B and NAT-A↔NAT-B used QUIC/UDP. The two NAT endpoints shared a private `172.16.0.0/12` underlay, so their direct path is not an independent public-NAT traversal result.
+- All six directed peer ping samples passed 20/20 with 0% loss. See the [three-peer report](testing/three-peer-mesh-current-main-2026-12.md). The larger public-NAT/QoS matrix remains incomplete.
+
+### Windows VMware NAT peer on current main (2026-12-01)
+
+- The attestation-verified Windows x64 artifact for source `92a5fa28ba7d8513852806e7f7c42ab0a9d362e9` joined the Guangzhou test peer. The guest stayed on authenticated Relay/TLS; overlay ping passed 10/10 before and 5/5 during a MiniTunnel-process-scoped UDP block, each with 0% loss.
+- The peer was already on Relay/TLS before UDP was blocked, so this sample verifies continued relay data service under UDP block, not a direct-to-relay transition or direct recovery. The live-test rollback failed and rules were manually removed. After correcting the cleanup script, a separate harmless UDP-rule smoke check confirmed the SYSTEM timer removed both rules and itself. See the [Windows report](testing/windows-current-main-vmware-nat-2026-12.md).
+
 ### Exact-main direct fallback and recovery on nested domestic NAT (2026-11-28)
 
 - The attestation-verified Linux x86_64 artifact for `91fe96a010ec6a3608b5a1e7c8a3cb08bd052f0f` established online `QUIC/UDP`, switched to authenticated `Relay/TLS` under one UDP rule scoped to the test socket, then recovered to `QUIC/UDP` after that rule was removed. Both phases passed 20/20 overlay pings in each direction with 0% loss.
