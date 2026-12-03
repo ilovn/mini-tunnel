@@ -10,6 +10,19 @@ use sha2::{Digest, Sha256};
 use std::net::{Ipv4Addr, Ipv6Addr};
 use uuid::Uuid;
 
+macro_rules! impl_redacted_debug {
+    ($type:ty, [$($redacted:ident),+ $(,)?]; [$($visible:ident),* $(,)?]) => {
+        impl std::fmt::Debug for $type {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                let mut debug = formatter.debug_struct(stringify!($type));
+                $(debug.field(stringify!($redacted), &"[REDACTED]");)+
+                $(debug.field(stringify!($visible), &self.$visible);)*
+                debug.finish()
+            }
+        }
+    };
+}
+
 /// Current version of the control message envelope.
 pub const PROTOCOL_VERSION: u16 = 1;
 
@@ -182,7 +195,7 @@ pub fn decode_udp_relay_datagram(frame: &[u8]) -> Result<([u8; 16], &[u8]), UdpR
     Ok((session_id, &frame[UDP_RELAY_DATA_HEADER_LEN..]))
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RelayTicketRequest {
     pub device_id: String,
@@ -191,7 +204,9 @@ pub struct RelayTicketRequest {
     pub signature: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl_redacted_debug!(RelayTicketRequest, [signature]; [device_id, peer_id, timestamp_ms]);
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayTicketResponse {
     pub ticket: String,
     pub expires_at_ms: u64,
@@ -199,6 +214,8 @@ pub struct RelayTicketResponse {
     #[serde(default)]
     pub session_id: [u8; 16],
 }
+
+impl_redacted_debug!(RelayTicketResponse, [ticket]; [expires_at_ms, session_id]);
 
 /// MAC-authenticated claim carried from the coordinator to one relay node.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,7 +402,7 @@ pub struct CreateNetworkRequest {
     pub network_id: Option<Uuid>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateNetworkResponse {
     pub network_id: String,
     pub name: String,
@@ -394,27 +411,35 @@ pub struct CreateNetworkResponse {
     pub admin_token: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl_redacted_debug!(CreateNetworkResponse, [admin_token]; [network_id, name, cidr]);
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateInviteRequest {
     pub admin_token: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl_redacted_debug!(CreateInviteRequest, [admin_token]; []);
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RevokeMemberRequest {
     pub admin_token: String,
     pub device_id: String,
 }
 
+impl_redacted_debug!(RevokeMemberRequest, [admin_token]; [device_id]);
+
 /// Permanently remove an overlay network and all of its enrolled state.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeleteNetworkRequest {
     pub admin_token: String,
     /// Must exactly match the network UUID in the request path.
     pub confirm_network_id: String,
 }
+
+impl_redacted_debug!(DeleteNetworkRequest, [admin_token]; [confirm_network_id]);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeleteNetworkResponse {
@@ -424,17 +449,21 @@ pub struct DeleteNetworkResponse {
 }
 
 /// Replace a network admin capability after authenticating with the current token.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RotateAdminTokenRequest {
     pub admin_token: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl_redacted_debug!(RotateAdminTokenRequest, [admin_token]; []);
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RotateAdminTokenResponse {
     /// One-time display of the replacement capability. Never log this value.
     pub admin_token: String,
 }
+
+impl_redacted_debug!(RotateAdminTokenResponse, [admin_token]; []);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RevokeMemberResponse {
@@ -442,14 +471,16 @@ pub struct RevokeMemberResponse {
     pub released_ipv4: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateInviteResponse {
     /// One-time display of a high-entropy token that can enroll one device.
     pub invite_token: String,
     pub expires_in_seconds: u64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl_redacted_debug!(CreateInviteResponse, [invite_token]; [expires_in_seconds]);
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JoinNetworkRequest {
     pub invite_token: String,
@@ -458,7 +489,9 @@ pub struct JoinNetworkRequest {
     pub signature: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+impl_redacted_debug!(JoinNetworkRequest, [invite_token, signature]; [device_id, public_key]);
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CandidateUpdateRequest {
     pub device_id: String,
@@ -468,6 +501,8 @@ pub struct CandidateUpdateRequest {
     pub ice_credentials: Option<IceCredentials>,
     pub signature: String,
 }
+
+impl_redacted_debug!(CandidateUpdateRequest, [signature]; [device_id, timestamp_ms, candidates, ice_credentials]);
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -493,13 +528,15 @@ pub struct CandidateUpdateResponse {
     pub accepted: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PeerListRequest {
     pub device_id: String,
     pub timestamp_ms: u64,
     pub signature: String,
 }
+
+impl_redacted_debug!(PeerListRequest, [signature]; [device_id, timestamp_ms]);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PeerInfo {
@@ -541,6 +578,140 @@ pub enum ProtocolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn protocol_debug_output_redacts_credentials_and_auth_proofs() {
+        let values = vec![
+            format!(
+                "{:?}",
+                CreateNetworkResponse {
+                    network_id: "network-visible".to_owned(),
+                    name: "office".to_owned(),
+                    cidr: "10.1.0.0/24".to_owned(),
+                    admin_token: "admin-create-response-secret".to_owned(),
+                }
+            ),
+            format!(
+                "{:?}",
+                CreateInviteRequest {
+                    admin_token: "admin-create-invite-secret".to_owned(),
+                }
+            ),
+            format!(
+                "{:?}",
+                RevokeMemberRequest {
+                    admin_token: "admin-revoke-secret".to_owned(),
+                    device_id: "device-visible".to_owned(),
+                }
+            ),
+            format!(
+                "{:?}",
+                DeleteNetworkRequest {
+                    admin_token: "admin-delete-secret".to_owned(),
+                    confirm_network_id: "network-visible".to_owned(),
+                }
+            ),
+            format!(
+                "{:?}",
+                RotateAdminTokenRequest {
+                    admin_token: "admin-rotate-request-secret".to_owned(),
+                }
+            ),
+            format!(
+                "{:?}",
+                RotateAdminTokenResponse {
+                    admin_token: "admin-rotate-response-secret".to_owned(),
+                }
+            ),
+            format!(
+                "{:?}",
+                CreateInviteResponse {
+                    invite_token: "invite-response-secret".to_owned(),
+                    expires_in_seconds: 300,
+                }
+            ),
+            format!(
+                "{:?}",
+                JoinNetworkRequest {
+                    invite_token: "invite-join-secret".to_owned(),
+                    device_id: "device-visible".to_owned(),
+                    public_key: "public-key-visible".to_owned(),
+                    signature: "join-signature-secret".to_owned(),
+                }
+            ),
+            format!(
+                "{:?}",
+                CandidateUpdateRequest {
+                    device_id: "device-visible".to_owned(),
+                    timestamp_ms: 42,
+                    candidates: vec!["198.51.100.1:42000".to_owned()],
+                    ice_credentials: Some(IceCredentials {
+                        ufrag: "ufrag-visible".to_owned(),
+                        password: "ice-password-secret".to_owned(),
+                        generation: 1,
+                    }),
+                    signature: "candidate-signature-secret".to_owned(),
+                }
+            ),
+            format!(
+                "{:?}",
+                PeerListRequest {
+                    device_id: "device-visible".to_owned(),
+                    timestamp_ms: 43,
+                    signature: "peer-list-signature-secret".to_owned(),
+                }
+            ),
+            format!(
+                "{:?}",
+                RelayTicketRequest {
+                    device_id: "device-visible".to_owned(),
+                    peer_id: "peer-visible".to_owned(),
+                    timestamp_ms: 44,
+                    signature: "relay-request-signature-secret".to_owned(),
+                }
+            ),
+            format!(
+                "{:?}",
+                RelayTicketResponse {
+                    ticket: "relay-ticket-secret".to_owned(),
+                    expires_at_ms: 5000,
+                    session_id: [1; 16],
+                }
+            ),
+        ];
+        let secrets = [
+            "admin-create-response-secret",
+            "admin-create-invite-secret",
+            "admin-revoke-secret",
+            "admin-delete-secret",
+            "admin-rotate-request-secret",
+            "admin-rotate-response-secret",
+            "invite-response-secret",
+            "invite-join-secret",
+            "join-signature-secret",
+            "ice-password-secret",
+            "candidate-signature-secret",
+            "peer-list-signature-secret",
+            "relay-request-signature-secret",
+            "relay-ticket-secret",
+        ];
+
+        for debug in values {
+            assert!(debug.contains("[REDACTED]"), "{debug}");
+            assert!(
+                debug.contains("device-visible")
+                    || debug.contains("network-visible")
+                    || debug.contains("admin_token")
+                    || debug.contains("invite_token")
+                    || debug.contains("signature")
+                    || debug.contains("ticket"),
+                "{debug}"
+            );
+            for secret in secrets {
+                assert!(!debug.contains(secret), "secret appeared in {debug}");
+            }
+        }
+    }
 
     #[test]
     fn create_network_request_accepts_legacy_shape_and_omits_absent_id() {
