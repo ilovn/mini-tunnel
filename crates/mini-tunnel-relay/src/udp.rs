@@ -1347,6 +1347,8 @@ mod tests {
                 + stats.session_rejections_total
                 + stats.capacity_rejections_total
                 + stats.auth_rate_limited_total
+                + stats.rate_limited_datagrams_total
+                + stats.send_errors_total
         );
         relay.shutdown();
         server.await.expect("relay task");
@@ -1925,7 +1927,18 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert!(relay.stats().await.forwarded_datagrams_total > 1);
+        let stats = relay.stats().await;
+        assert!(stats.forwarded_datagrams_total > 1);
+        assert_eq!(
+            stats.dropped_datagrams_total,
+            stats.malformed_datagrams_total
+                + stats.authentication_rejections_total
+                + stats.session_rejections_total
+                + stats.capacity_rejections_total
+                + stats.auth_rate_limited_total
+                + stats.rate_limited_datagrams_total
+                + stats.send_errors_total
+        );
 
         relay.shutdown();
         runner.await.expect("relay task");
