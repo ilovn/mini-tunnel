@@ -298,6 +298,7 @@ const FRAME_HEADER_LEN: usize = 25;
 const FRAGMENT_HEADER_LEN: usize = 16;
 const MAX_PACKET_FRAGMENTS: usize = 64;
 const MAX_INCOMPLETE_PACKETS: usize = 4;
+const MAX_FRAGMENT_BUFFER_BYTES: usize = MAX_INCOMPLETE_PACKETS * MAX_TUN_PACKET;
 const FRAGMENT_TTL: Duration = Duration::from_secs(5);
 const PEER_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
 const TCP_PEER_FRAME_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -467,6 +468,7 @@ impl PendingProbePackets {
 #[derive(Default)]
 struct FragmentReassembler {
     packets: HashMap<u64, FragmentAssembly>,
+    buffered_bytes: usize,
 }
 
 struct FragmentAssembly {
@@ -495,8 +497,15 @@ struct DecodedFragment<'a> {
 
 impl FragmentReassembler {
     fn accept(&mut self, fragment: DecodedFragment<'_>) -> Result<Option<Vec<u8>>, IdentityError> {
-        self.packets
-            .retain(|_, packet| packet.created.elapsed() < FRAGMENT_TTL);
+        let mut expired_bytes = 0_usize;
+        self.packets.retain(|_, packet| {
+            let keep = packet.created.elapsed() < FRAGMENT_TTL;
+            if !keep {
+                expired_bytes = expired_bytes.saturating_add(packet.received);
+            }
+            keep
+        });
+        self.buffered_bytes = self.buffered_bytes.saturating_sub(expired_bytes);
         let expected_count = fragment.total_len.div_ceil(fragment.chunk_size.max(1));
         let expected_len = if fragment.index + 1 == fragment.count {
             fragment
@@ -514,7 +523,7 @@ impl FragmentReassembler {
             || expected_count != fragment.count
             || fragment.payload.len() != expected_len
         {
-            self.packets.remove(&fragment.packet_id);
+            self.remove(fragment.packet_id);
             return Err(IdentityError::InvalidFrame);
         }
         if !self.packets.contains_key(&fragment.packet_id)
@@ -525,7 +534,11 @@ impl FragmentReassembler {
                 .min_by_key(|(_, packet)| packet.created)
                 .map(|(id, _)| *id)
         {
-            self.packets.remove(&oldest);
+            self.remove(oldest);
+        }
+        if self.buffered_bytes.saturating_add(fragment.payload.len()) > MAX_FRAGMENT_BUFFER_BYTES {
+            self.remove(fragment.packet_id);
+            return Err(IdentityError::InvalidFrame);
         }
         let assembly = self
             .packets
@@ -542,11 +555,12 @@ impl FragmentReassembler {
             || assembly.chunks.len() != fragment.count
             || assembly.chunks[fragment.index].is_some()
         {
-            self.packets.remove(&fragment.packet_id);
+            self.remove(fragment.packet_id);
             return Err(IdentityError::InvalidFrame);
         }
         assembly.received += fragment.payload.len();
         assembly.chunks[fragment.index] = Some(fragment.payload.to_vec());
+        self.buffered_bytes += fragment.payload.len();
         if assembly.chunks.iter().any(Option::is_none) {
             return Ok(None);
         }
@@ -554,6 +568,7 @@ impl FragmentReassembler {
             .packets
             .remove(&fragment.packet_id)
             .ok_or(IdentityError::InvalidFrame)?;
+        self.buffered_bytes = self.buffered_bytes.saturating_sub(assembly.received);
         let mut packet = Vec::with_capacity(assembly.total_len);
         for chunk in assembly.chunks.drain(..) {
             packet.extend_from_slice(&chunk.ok_or(IdentityError::InvalidFrame)?);
@@ -562,6 +577,12 @@ impl FragmentReassembler {
             return Err(IdentityError::InvalidFrame);
         }
         Ok(Some(packet))
+    }
+
+    fn remove(&mut self, packet_id: u64) {
+        if let Some(packet) = self.packets.remove(&packet_id) {
+            self.buffered_bytes = self.buffered_bytes.saturating_sub(packet.received);
+        }
     }
 }
 
@@ -5100,6 +5121,75 @@ mod tests {
         };
         assert!(reassembler.accept(oversized).is_err());
         assert!(reassembler.packets.is_empty());
+        assert_eq!(reassembler.buffered_bytes, 0);
+    }
+
+    #[test]
+    fn fragment_reassembly_byte_budget_tracks_eviction_and_completion() {
+        let payload = vec![0x5a; MAX_TUN_PACKET];
+        let chunk_size = 150;
+        let chunks = payload.chunks(chunk_size).collect::<Vec<_>>();
+        assert_eq!(chunks.len(), 60);
+        let mut reassembler = FragmentReassembler::default();
+
+        for packet_id in 1..=MAX_INCOMPLETE_PACKETS as u64 {
+            for (index, chunk) in chunks.iter().enumerate().take(chunks.len() - 1) {
+                let fragment = DecodedFragment {
+                    packet_id,
+                    index,
+                    count: chunks.len(),
+                    total_len: payload.len(),
+                    chunk_size,
+                    payload: chunk,
+                };
+                assert!(reassembler.accept(fragment).unwrap().is_none());
+            }
+        }
+        assert_eq!(reassembler.packets.len(), MAX_INCOMPLETE_PACKETS);
+        assert_eq!(
+            reassembler.buffered_bytes,
+            MAX_INCOMPLETE_PACKETS * (MAX_TUN_PACKET - chunks.last().unwrap().len())
+        );
+        assert!(reassembler.buffered_bytes <= MAX_FRAGMENT_BUFFER_BYTES);
+
+        let new_packet_first = DecodedFragment {
+            packet_id: MAX_INCOMPLETE_PACKETS as u64 + 1,
+            index: 0,
+            count: chunks.len(),
+            total_len: payload.len(),
+            chunk_size,
+            payload: chunks[0],
+        };
+        assert!(reassembler.accept(new_packet_first).unwrap().is_none());
+        assert!(!reassembler.packets.contains_key(&1));
+        assert_eq!(reassembler.packets.len(), MAX_INCOMPLETE_PACKETS);
+        assert_eq!(
+            reassembler.buffered_bytes,
+            (MAX_INCOMPLETE_PACKETS - 1) * (MAX_TUN_PACKET - chunks.last().unwrap().len())
+                + chunks[0].len()
+        );
+
+        for (index, chunk) in chunks.iter().enumerate().skip(1) {
+            let fragment = DecodedFragment {
+                packet_id: MAX_INCOMPLETE_PACKETS as u64 + 1,
+                index,
+                count: chunks.len(),
+                total_len: payload.len(),
+                chunk_size,
+                payload: chunk,
+            };
+            let result = reassembler.accept(fragment).unwrap();
+            if index + 1 == chunks.len() {
+                assert_eq!(result, Some(payload.clone()));
+            } else {
+                assert!(result.is_none());
+            }
+        }
+        assert_eq!(reassembler.packets.len(), MAX_INCOMPLETE_PACKETS - 1);
+        assert_eq!(
+            reassembler.buffered_bytes,
+            (MAX_INCOMPLETE_PACKETS - 1) * (MAX_TUN_PACKET - chunks.last().unwrap().len())
+        );
     }
 
     #[test]
@@ -5138,6 +5228,7 @@ mod tests {
         assert_eq!(incomplete.received, chunks[1].len());
         assert!(incomplete.chunks[0].is_none());
         assert_eq!(incomplete.chunks[1].as_deref(), Some(chunks[1]));
+        assert_eq!(reassembler.buffered_bytes, chunks[1].len());
     }
 
     #[tokio::test]
