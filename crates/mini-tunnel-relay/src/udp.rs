@@ -168,8 +168,8 @@ struct State {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum BandwidthScope {
-    Network(String),
-    Device(String, String),
+    Network(Arc<str>),
+    Device(Arc<str>, Arc<str>),
 }
 
 #[derive(Clone)]
@@ -224,15 +224,7 @@ fn prune_expired_state(state: &mut State, now: tokio::time::Instant, now_ms: u64
     let live_scopes: std::collections::HashSet<_> = state
         .sessions
         .values()
-        .flat_map(|session| {
-            std::iter::once(BandwidthScope::Network(session.network_id.clone())).chain(
-                session
-                    .device_ids
-                    .iter()
-                    .cloned()
-                    .map(|id| BandwidthScope::Device(session.network_id.clone(), id)),
-            )
-        })
+        .flat_map(|session| session.bandwidth_scopes.iter().cloned())
         .collect();
     state
         .bandwidth_buckets
@@ -332,9 +324,18 @@ struct Session {
     last_activity: tokio::time::Instant,
     bytes_forwarded: u64,
     endpoints: [Option<SocketAddr>; 2],
-    network_id: String,
-    device_ids: [String; 2],
+    bandwidth_scopes: [BandwidthScope; 3],
     session_bucket: Option<ByteRateBucket>,
+}
+
+#[cfg(test)]
+fn empty_bandwidth_scopes() -> [BandwidthScope; 3] {
+    let empty: Arc<str> = Arc::from("");
+    [
+        BandwidthScope::Network(Arc::clone(&empty)),
+        BandwidthScope::Device(Arc::clone(&empty), Arc::clone(&empty)),
+        BandwidthScope::Device(Arc::clone(&empty), empty),
+    ]
 }
 
 impl UdpRelayServer {
@@ -510,19 +511,12 @@ impl UdpRelayServer {
                 if let Some(target) = target {
                     let bytes = packet.len() as u64;
                     let mut session_bucket = session.session_bucket.clone();
-                    let mut scopes = vec![BandwidthScope::Network(session.network_id.clone())];
-                    scopes.extend(
-                        session
-                            .device_ids
-                            .iter()
-                            .cloned()
-                            .map(|id| BandwidthScope::Device(session.network_id.clone(), id)),
-                    );
-                    let mut updates = Vec::with_capacity(scopes.len());
+                    let mut updates: [Option<(BandwidthScope, ByteRateBucket)>; 3] =
+                        std::array::from_fn(|_| None);
                     let mut allowed = session_bucket
                         .as_mut()
                         .is_none_or(|bucket| bucket.allows(now, bytes));
-                    for scope in &scopes {
+                    for (index, scope) in session.bandwidth_scopes.iter().enumerate() {
                         let rate = match scope {
                             BandwidthScope::Network(_) => {
                                 self.inner.config.max_network_bytes_per_second
@@ -538,7 +532,7 @@ impl UdpRelayServer {
                                 .cloned()
                                 .unwrap_or_else(|| ByteRateBucket::new(rate, now));
                             allowed &= bucket.allows(now, bytes);
-                            updates.push((scope.clone(), bucket));
+                            updates[index] = Some((scope.clone(), bucket));
                         }
                     }
                     if allowed {
@@ -547,7 +541,7 @@ impl UdpRelayServer {
                             session.last_activity = now;
                             session.bytes_forwarded = session.bytes_forwarded.saturating_add(bytes);
                         }
-                        for (scope, bucket) in updates {
+                        for (scope, bucket) in updates.into_iter().flatten() {
                             state.bandwidth_buckets.insert(scope, bucket);
                         }
                         (Some(target), false)
@@ -824,30 +818,60 @@ impl UdpRelayServer {
             return Ok(self.reject(DropReason::Authentication));
         }
         state.pending.remove(&source);
-        let session = state.sessions.entry(session_id).or_insert_with(|| Session {
-            expires_at_ms: claims.expires_at_ms,
-            created_at: now,
-            last_activity: now,
-            bytes_forwarded: 0,
-            endpoints: [None, None],
-            network_id: claims.network_id.clone(),
-            device_ids: if claims.source_device_id < claims.target_device_id {
-                [
-                    claims.source_device_id.clone(),
-                    claims.target_device_id.clone(),
-                ]
-            } else {
-                [
-                    claims.target_device_id.clone(),
-                    claims.source_device_id.clone(),
-                ]
-            },
-            session_bucket: self
-                .inner
-                .config
-                .max_session_bytes_per_second
-                .map(|rate| ByteRateBucket::new(rate, now)),
-        });
+        if !state.sessions.contains_key(&session_id) {
+            let network_id: Arc<str> = Arc::from(claims.network_id.as_str());
+            let (first_device_id, second_device_id) =
+                if claims.source_device_id < claims.target_device_id {
+                    (
+                        claims.source_device_id.as_str(),
+                        claims.target_device_id.as_str(),
+                    )
+                } else {
+                    (
+                        claims.target_device_id.as_str(),
+                        claims.source_device_id.as_str(),
+                    )
+                };
+            let first_device_id: Arc<str> = Arc::from(first_device_id);
+            let second_device_id: Arc<str> = Arc::from(second_device_id);
+            let bandwidth_scopes = [
+                BandwidthScope::Network(Arc::clone(&network_id)),
+                BandwidthScope::Device(Arc::clone(&network_id), first_device_id),
+                BandwidthScope::Device(network_id, second_device_id),
+            ];
+            for scope in &bandwidth_scopes {
+                let rate = match scope {
+                    BandwidthScope::Network(_) => self.inner.config.max_network_bytes_per_second,
+                    BandwidthScope::Device(_, _) => self.inner.config.max_device_bytes_per_second,
+                };
+                if let Some(rate) = rate {
+                    state
+                        .bandwidth_buckets
+                        .entry(scope.clone())
+                        .or_insert_with(|| ByteRateBucket::new(rate, now));
+                }
+            }
+            state.sessions.insert(
+                session_id,
+                Session {
+                    expires_at_ms: claims.expires_at_ms,
+                    created_at: now,
+                    last_activity: now,
+                    bytes_forwarded: 0,
+                    endpoints: [None, None],
+                    bandwidth_scopes,
+                    session_bucket: self
+                        .inner
+                        .config
+                        .max_session_bytes_per_second
+                        .map(|rate| ByteRateBucket::new(rate, now)),
+                },
+            );
+        }
+        let session = state
+            .sessions
+            .get_mut(&session_id)
+            .expect("new UDP relay session was inserted");
         session.expires_at_ms = session.expires_at_ms.min(claims.expires_at_ms);
         session.endpoints[target_index] = Some(source);
         let ready_endpoints = if session.endpoints.iter().all(Option::is_some) {
@@ -1098,8 +1122,7 @@ mod tests {
         state.sessions.insert(
             [1; 16],
             Session {
-                network_id: String::new(),
-                device_ids: [String::new(), String::new()],
+                bandwidth_scopes: empty_bandwidth_scopes(),
                 session_bucket: None,
                 expires_at_ms: expired_at_ms,
                 created_at: stale_since,
@@ -1111,8 +1134,7 @@ mod tests {
         state.sessions.insert(
             [2; 16],
             Session {
-                network_id: String::new(),
-                device_ids: [String::new(), String::new()],
+                bandwidth_scopes: empty_bandwidth_scopes(),
                 session_bucket: None,
                 expires_at_ms: expired_at_ms,
                 created_at: stale_since,
@@ -1127,8 +1149,7 @@ mod tests {
         state.sessions.insert(
             [3; 16],
             Session {
-                network_id: String::new(),
-                device_ids: [String::new(), String::new()],
+                bandwidth_scopes: empty_bandwidth_scopes(),
                 session_bucket: None,
                 expires_at_ms: expired_at_ms,
                 created_at: now,
@@ -1143,8 +1164,7 @@ mod tests {
         state.sessions.insert(
             [4; 16],
             Session {
-                network_id: String::new(),
-                device_ids: [String::new(), String::new()],
+                bandwidth_scopes: empty_bandwidth_scopes(),
                 session_bucket: None,
                 expires_at_ms: now_ms + 60_000,
                 created_at: now,
@@ -1156,8 +1176,7 @@ mod tests {
         state.sessions.insert(
             [5; 16],
             Session {
-                network_id: String::new(),
-                device_ids: [String::new(), String::new()],
+                bandwidth_scopes: empty_bandwidth_scopes(),
                 session_bucket: None,
                 expires_at_ms: now_ms + 60_000,
                 created_at: now - PAIR_TIMEOUT - Duration::from_secs(1),
@@ -1856,6 +1875,7 @@ mod tests {
             &ready[..ready_length],
             b"MTUREADY\x09\x09\x09\x09\x09\x09\x09\x09\x09\x09\x09\x09\x09\x09\x09\x09"
         );
+        assert_eq!(relay.inner.state.lock().await.bandwidth_buckets.len(), 3);
         tokio::time::sleep(Duration::from_millis(1_050)).await;
 
         let fresh_ticket = ticket(&key, &alice, &bob, 5, 1_000);
