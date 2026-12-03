@@ -5,6 +5,7 @@ use std::{
     future::Future,
     io,
     net::{IpAddr, SocketAddr},
+    num::NonZeroU64,
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
@@ -34,6 +35,9 @@ const CHALLENGE_TTL: Duration = Duration::from_secs(5);
 const PAIR_TIMEOUT: Duration = Duration::from_secs(35);
 const MAX_TICKET_LIFETIME_MS: u64 = 120_000;
 const MAX_SESSION_BYTES: u64 = 1024 * 1024 * 1024;
+// UDP datagrams cannot be split, so even a low configured rate needs one maximum-size packet
+// of initial capacity. Sustained forwarding still converges to the configured byte rate.
+const UDP_RATE_MIN_BURST_BYTES: u64 = UDP_RELAY_MAX_DATAGRAM_LEN as u64;
 const SESSION_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 const MAX_UDP_PACKET: usize = 64 * 1024;
 const MAX_AUTH_RATE_SOURCES: usize = 4096;
@@ -51,6 +55,9 @@ pub struct UdpRelayConfig {
     pub max_pending: usize,
     pub auth_burst: u32,
     pub auth_per_second: u32,
+    pub max_session_bytes_per_second: Option<NonZeroU64>,
+    pub max_network_bytes_per_second: Option<NonZeroU64>,
+    pub max_device_bytes_per_second: Option<NonZeroU64>,
 }
 
 impl UdpRelayConfig {
@@ -63,6 +70,9 @@ impl UdpRelayConfig {
             max_pending: MAX_PENDING,
             auth_burst: AUTH_RATE_BURST,
             auth_per_second: AUTH_RATE_PER_SECOND,
+            max_session_bytes_per_second: None,
+            max_network_bytes_per_second: None,
+            max_device_bytes_per_second: None,
         }
     }
 
@@ -80,6 +90,24 @@ impl UdpRelayConfig {
         self.auth_per_second = per_second.clamp(1, 1_000_000);
         self
     }
+
+    #[must_use]
+    pub fn with_max_session_bytes_per_second(mut self, rate: NonZeroU64) -> Self {
+        self.max_session_bytes_per_second = Some(rate);
+        self
+    }
+
+    #[must_use]
+    pub fn with_max_network_bytes_per_second(mut self, rate: NonZeroU64) -> Self {
+        self.max_network_bytes_per_second = Some(rate);
+        self
+    }
+
+    #[must_use]
+    pub fn with_max_device_bytes_per_second(mut self, rate: NonZeroU64) -> Self {
+        self.max_device_bytes_per_second = Some(rate);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +122,8 @@ pub struct UdpRelayStats {
     pub session_rejections_total: u64,
     pub capacity_rejections_total: u64,
     pub send_errors_total: u64,
+    pub rate_limited_datagrams_total: u64,
+    pub rate_limited_bytes_total: u64,
 }
 
 #[derive(Clone)]
@@ -112,6 +142,8 @@ struct Inner {
     session_rejected: AtomicU64,
     capacity_rejected: AtomicU64,
     send_errors: AtomicU64,
+    rate_limited_datagrams: AtomicU64,
+    rate_limited_bytes: AtomicU64,
     shutdown: watch::Sender<bool>,
 }
 
@@ -131,6 +163,52 @@ struct State {
     sessions: HashMap<[u8; 16], Session>,
     auth_rate_limits: HashMap<IpAddr, AuthRateLimit>,
     overflow_auth_rate_limit: Option<AuthRateLimit>,
+    bandwidth_buckets: HashMap<BandwidthScope, ByteRateBucket>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum BandwidthScope {
+    Network(String),
+    Device(String, String),
+}
+
+#[derive(Clone)]
+struct ByteRateBucket {
+    rate: NonZeroU64,
+    tokens: u64,
+    last_refill: tokio::time::Instant,
+    remainder: u128,
+}
+
+impl ByteRateBucket {
+    fn new(rate: NonZeroU64, now: tokio::time::Instant) -> Self {
+        Self {
+            rate,
+            tokens: rate.get().clamp(UDP_RATE_MIN_BURST_BYTES, 64 * 1024),
+            last_refill: now,
+            remainder: 0,
+        }
+    }
+
+    fn allows(&mut self, now: tokio::time::Instant, bytes: u64) -> bool {
+        let elapsed = now.saturating_duration_since(self.last_refill).as_nanos();
+        let scaled = elapsed
+            .saturating_mul(u128::from(self.rate.get()))
+            .saturating_add(self.remainder);
+        let burst = self.rate.get().clamp(UDP_RATE_MIN_BURST_BYTES, 64 * 1024);
+        let refill = u64::try_from(scaled / 1_000_000_000).unwrap_or(u64::MAX);
+        self.remainder = scaled % 1_000_000_000;
+        self.tokens = self.tokens.saturating_add(refill).min(burst);
+        if self.tokens == burst {
+            self.remainder = 0;
+        }
+        self.last_refill = now;
+        if bytes > self.tokens {
+            return false;
+        }
+        self.tokens -= bytes;
+        true
+    }
 }
 
 fn prune_expired_state(state: &mut State, now: tokio::time::Instant, now_ms: u64) {
@@ -143,6 +221,22 @@ fn prune_expired_state(state: &mut State, now: tokio::time::Instant, now_ms: u64
                 && now.saturating_duration_since(session.created_at) < PAIR_TIMEOUT
         }
     });
+    let live_scopes: std::collections::HashSet<_> = state
+        .sessions
+        .values()
+        .flat_map(|session| {
+            std::iter::once(BandwidthScope::Network(session.network_id.clone())).chain(
+                session
+                    .device_ids
+                    .iter()
+                    .cloned()
+                    .map(|id| BandwidthScope::Device(session.network_id.clone(), id)),
+            )
+        })
+        .collect();
+    state
+        .bandwidth_buckets
+        .retain(|scope, _| live_scopes.contains(scope));
     state.pending.retain(|_, pending| pending.expires_at > now);
     state
         .used_tickets
@@ -238,6 +332,9 @@ struct Session {
     last_activity: tokio::time::Instant,
     bytes_forwarded: u64,
     endpoints: [Option<SocketAddr>; 2],
+    network_id: String,
+    device_ids: [String; 2],
+    session_bucket: Option<ByteRateBucket>,
 }
 
 impl UdpRelayServer {
@@ -256,6 +353,8 @@ impl UdpRelayServer {
                 session_rejected: AtomicU64::new(0),
                 capacity_rejected: AtomicU64::new(0),
                 send_errors: AtomicU64::new(0),
+                rate_limited_datagrams: AtomicU64::new(0),
+                rate_limited_bytes: AtomicU64::new(0),
                 shutdown,
             }),
         }
@@ -282,6 +381,8 @@ impl UdpRelayServer {
             session_rejections_total: self.inner.session_rejected.load(Ordering::Relaxed),
             capacity_rejections_total: self.inner.capacity_rejected.load(Ordering::Relaxed),
             send_errors_total: self.inner.send_errors.load(Ordering::Relaxed),
+            rate_limited_datagrams_total: self.inner.rate_limited_datagrams.load(Ordering::Relaxed),
+            rate_limited_bytes_total: self.inner.rate_limited_bytes.load(Ordering::Relaxed),
         }
     }
 
@@ -383,7 +484,7 @@ impl UdpRelayServer {
         let Ok((session_id, _)) = decode_udp_relay_datagram(packet) else {
             return Ok(self.reject(DropReason::Malformed));
         };
-        let target = {
+        let (target, rate_limited) = {
             let mut state = self.inner.state.lock().await;
             let now = tokio::time::Instant::now();
             let stale = state.sessions.get(&session_id).is_some_and(|session| {
@@ -397,8 +498,8 @@ impl UdpRelayServer {
             });
             if stale {
                 state.sessions.remove(&session_id);
-                None
-            } else if let Some(session) = state.sessions.get_mut(&session_id) {
+                (None, false)
+            } else if let Some(session) = state.sessions.get(&session_id) {
                 let target = if session.endpoints[0] == Some(source) {
                     session.endpoints[1]
                 } else if session.endpoints[1] == Some(source) {
@@ -406,16 +507,69 @@ impl UdpRelayServer {
                 } else {
                     None
                 };
-                if target.is_some() {
-                    session.last_activity = now;
-                    session.bytes_forwarded =
-                        session.bytes_forwarded.saturating_add(packet.len() as u64);
+                if let Some(target) = target {
+                    let bytes = packet.len() as u64;
+                    let mut session_bucket = session.session_bucket.clone();
+                    let mut scopes = vec![BandwidthScope::Network(session.network_id.clone())];
+                    scopes.extend(
+                        session
+                            .device_ids
+                            .iter()
+                            .cloned()
+                            .map(|id| BandwidthScope::Device(session.network_id.clone(), id)),
+                    );
+                    let mut updates = Vec::with_capacity(scopes.len());
+                    let mut allowed = session_bucket
+                        .as_mut()
+                        .is_none_or(|bucket| bucket.allows(now, bytes));
+                    for scope in &scopes {
+                        let rate = match scope {
+                            BandwidthScope::Network(_) => {
+                                self.inner.config.max_network_bytes_per_second
+                            }
+                            BandwidthScope::Device(_, _) => {
+                                self.inner.config.max_device_bytes_per_second
+                            }
+                        };
+                        if let Some(rate) = rate {
+                            let mut bucket = state
+                                .bandwidth_buckets
+                                .get(scope)
+                                .cloned()
+                                .unwrap_or_else(|| ByteRateBucket::new(rate, now));
+                            allowed &= bucket.allows(now, bytes);
+                            updates.push((scope.clone(), bucket));
+                        }
+                    }
+                    if allowed {
+                        if let Some(session) = state.sessions.get_mut(&session_id) {
+                            session.session_bucket = session_bucket;
+                            session.last_activity = now;
+                            session.bytes_forwarded = session.bytes_forwarded.saturating_add(bytes);
+                        }
+                        for (scope, bucket) in updates {
+                            state.bandwidth_buckets.insert(scope, bucket);
+                        }
+                        (Some(target), false)
+                    } else {
+                        (None, true)
+                    }
+                } else {
+                    (None, false)
                 }
-                target
             } else {
-                None
+                (None, false)
             }
         };
+        if rate_limited {
+            self.inner
+                .rate_limited_datagrams
+                .fetch_add(1, Ordering::Relaxed);
+            self.inner
+                .rate_limited_bytes
+                .fetch_add(packet.len() as u64, Ordering::Relaxed);
+            return Ok(false);
+        }
         let Some(target) = target else {
             return Ok(self.reject(DropReason::Session));
         };
@@ -676,6 +830,23 @@ impl UdpRelayServer {
             last_activity: now,
             bytes_forwarded: 0,
             endpoints: [None, None],
+            network_id: claims.network_id.clone(),
+            device_ids: if claims.source_device_id < claims.target_device_id {
+                [
+                    claims.source_device_id.clone(),
+                    claims.target_device_id.clone(),
+                ]
+            } else {
+                [
+                    claims.target_device_id.clone(),
+                    claims.source_device_id.clone(),
+                ]
+            },
+            session_bucket: self
+                .inner
+                .config
+                .max_session_bytes_per_second
+                .map(|rate| ByteRateBucket::new(rate, now)),
         });
         session.expires_at_ms = session.expires_at_ms.min(claims.expires_at_ms);
         session.endpoints[target_index] = Some(source);
@@ -927,6 +1098,9 @@ mod tests {
         state.sessions.insert(
             [1; 16],
             Session {
+                network_id: String::new(),
+                device_ids: [String::new(), String::new()],
+                session_bucket: None,
                 expires_at_ms: expired_at_ms,
                 created_at: stale_since,
                 last_activity: stale_since,
@@ -937,6 +1111,9 @@ mod tests {
         state.sessions.insert(
             [2; 16],
             Session {
+                network_id: String::new(),
+                device_ids: [String::new(), String::new()],
+                session_bucket: None,
                 expires_at_ms: expired_at_ms,
                 created_at: stale_since,
                 last_activity: now,
@@ -950,6 +1127,9 @@ mod tests {
         state.sessions.insert(
             [3; 16],
             Session {
+                network_id: String::new(),
+                device_ids: [String::new(), String::new()],
+                session_bucket: None,
                 expires_at_ms: expired_at_ms,
                 created_at: now,
                 last_activity: now,
@@ -963,6 +1143,9 @@ mod tests {
         state.sessions.insert(
             [4; 16],
             Session {
+                network_id: String::new(),
+                device_ids: [String::new(), String::new()],
+                session_bucket: None,
                 expires_at_ms: now_ms + 60_000,
                 created_at: now,
                 last_activity: now,
@@ -973,6 +1156,9 @@ mod tests {
         state.sessions.insert(
             [5; 16],
             Session {
+                network_id: String::new(),
+                device_ids: [String::new(), String::new()],
+                session_bucket: None,
                 expires_at_ms: now_ms + 60_000,
                 created_at: now - PAIR_TIMEOUT - Duration::from_secs(1),
                 last_activity: now,
@@ -1187,6 +1373,15 @@ mod tests {
         let config = UdpRelayConfig::new([1; 32]).with_auth_rate(0, u32::MAX);
         assert_eq!(config.auth_burst, 1);
         assert_eq!(config.auth_per_second, 1_000_000);
+    }
+
+    #[test]
+    fn udp_byte_rate_bucket_drops_without_accumulating_debt_and_refills() {
+        let now = tokio::time::Instant::now();
+        let mut bucket = ByteRateBucket::new(NonZeroU64::new(10_000).unwrap(), now);
+        assert!(bucket.allows(now, 10_000));
+        assert!(!bucket.allows(now, 1));
+        assert!(bucket.allows(now + Duration::from_millis(1), 1));
     }
 
     #[test]
@@ -1627,7 +1822,13 @@ mod tests {
         let bob = identity(2);
         let alice_ticket = ticket(&key, &alice, &bob, 3, 1_000);
         let bob_ticket = ticket(&key, &bob, &alice, 4, 1_000);
-        let relay = UdpRelayServer::new(UdpRelayConfig::new(key));
+        let rate = NonZeroU64::new(64).expect("nonzero quota");
+        let relay = UdpRelayServer::new(
+            UdpRelayConfig::new(key)
+                .with_max_session_bytes_per_second(rate)
+                .with_max_network_bytes_per_second(rate)
+                .with_max_device_bytes_per_second(rate),
+        );
         let relay_socket = UdpSocket::bind("127.0.0.1:0").await.expect("relay socket");
         let relay_address = relay_socket.local_addr().expect("relay address");
         let runner = {
@@ -1682,6 +1883,23 @@ mod tests {
             .expect("forwarded data");
         assert_eq!(&received[..length], datagram);
 
+        for _ in 0..64 {
+            alice_socket
+                .send_to(&datagram, relay_address)
+                .await
+                .expect("send quota probe");
+            if timeout(Duration::from_millis(20), bob_socket.recv(&mut received))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        let stats = relay.stats().await;
+        assert!(stats.forwarded_datagrams_total > 1);
+        assert_eq!(stats.rate_limited_datagrams_total, 1);
+        assert_eq!(stats.rate_limited_bytes_total, datagram.len() as u64);
+
         let replay = UdpSocket::bind("127.0.0.1:0").await.expect("replay socket");
         let replay_hello =
             udp_relay_hello(&alice_ticket, &alice.verifying_key().to_bytes()).expect("hello");
@@ -1707,7 +1925,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        assert_eq!(relay.stats().await.forwarded_datagrams_total, 1);
+        assert!(relay.stats().await.forwarded_datagrams_total > 1);
 
         relay.shutdown();
         runner.await.expect("relay task");

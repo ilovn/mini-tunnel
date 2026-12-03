@@ -271,21 +271,21 @@ enum RelayCommand {
             default_value_t = 1_073_741_824
         )]
         max_session_bytes: u64,
-        /// Optional aggregate bytes per second shared by both directions of each TCP session.
+        /// Optional aggregate bytes per second shared by both directions of each TCP or UDP session.
         #[arg(
             long,
             env = "MINI_TUNNEL_RELAY_MAX_SESSION_BYTES_PER_SECOND",
             value_parser = parse_positive_u64
         )]
         max_session_bytes_per_second: Option<u64>,
-        /// Optional aggregate bytes per second shared across all TCP sessions in a network.
+        /// Optional aggregate bytes per second shared across all TCP and UDP sessions in a network.
         #[arg(
             long,
             env = "MINI_TUNNEL_RELAY_MAX_NETWORK_BYTES_PER_SECOND",
             value_parser = parse_positive_u64
         )]
         max_network_bytes_per_second: Option<u64>,
-        /// Optional aggregate bytes per second shared across all TCP sessions for one device.
+        /// Optional aggregate bytes per second shared across all TCP and UDP sessions for one device.
         #[arg(
             long,
             env = "MINI_TUNNEL_RELAY_MAX_DEVICE_BYTES_PER_SECOND",
@@ -841,13 +841,13 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
          # HELP mini_tunnel_relay_bytes_forwarded_total Bytes forwarded across all sessions.\n\
          # TYPE mini_tunnel_relay_bytes_forwarded_total counter\n\
          mini_tunnel_relay_bytes_forwarded_total {}\n\
-         # HELP mini_tunnel_relay_max_session_bytes_per_second Configured aggregate TCP session rate limit; zero means unlimited.\n\
+         # HELP mini_tunnel_relay_max_session_bytes_per_second Configured aggregate TCP and UDP session rate limit; zero means unlimited.\n\
          # TYPE mini_tunnel_relay_max_session_bytes_per_second gauge\n\
          mini_tunnel_relay_max_session_bytes_per_second {}\n\
-         # HELP mini_tunnel_relay_max_network_bytes_per_second Configured aggregate per-network TCP relay rate limit per process; zero means unlimited.\n\
+         # HELP mini_tunnel_relay_max_network_bytes_per_second Configured aggregate per-network TCP and UDP relay rate limit per process; zero means unlimited.\n\
          # TYPE mini_tunnel_relay_max_network_bytes_per_second gauge\n\
          mini_tunnel_relay_max_network_bytes_per_second {}\n\
-         # HELP mini_tunnel_relay_max_device_bytes_per_second Configured aggregate per-device TCP relay rate limit per process; zero means unlimited.\n\
+         # HELP mini_tunnel_relay_max_device_bytes_per_second Configured aggregate per-device TCP and UDP relay rate limit per process; zero means unlimited.\n\
          # TYPE mini_tunnel_relay_max_device_bytes_per_second gauge\n\
          mini_tunnel_relay_max_device_bytes_per_second {}\n\
          # HELP mini_tunnel_relay_rate_limited_bytes_total Bytes forwarded after waiting for any configured session, network, or device rate limit.\n\
@@ -868,6 +868,12 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
          # HELP mini_tunnel_udp_relay_dropped_datagrams_total UDP relay packets rejected or dropped for any reason.\n\
          # TYPE mini_tunnel_udp_relay_dropped_datagrams_total counter\n\
          mini_tunnel_udp_relay_dropped_datagrams_total {}\n\
+         # HELP mini_tunnel_udp_relay_rate_limited_datagrams_total UDP datagrams dropped by configured session, network, or device byte-rate limits.\n\
+         # TYPE mini_tunnel_udp_relay_rate_limited_datagrams_total counter\n\
+         mini_tunnel_udp_relay_rate_limited_datagrams_total {}\n\
+         # HELP mini_tunnel_udp_relay_rate_limited_bytes_total Bytes dropped by configured UDP relay byte-rate limits.\n\
+         # TYPE mini_tunnel_udp_relay_rate_limited_bytes_total counter\n\
+         mini_tunnel_udp_relay_rate_limited_bytes_total {}\n\
          # HELP mini_tunnel_udp_relay_send_errors_total UDP relay socket send errors; each failed datagram is dropped without stopping the listener.\n\
          # TYPE mini_tunnel_udp_relay_send_errors_total counter\n\
          mini_tunnel_udp_relay_send_errors_total {}\n\
@@ -908,6 +914,8 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
         udp_stats.forwarded_datagrams_total,
         udp_stats.auth_rate_limited_total,
         udp_stats.dropped_datagrams_total,
+        udp_stats.rate_limited_datagrams_total,
+        udp_stats.rate_limited_bytes_total,
         udp_stats.send_errors_total,
         udp_stats.malformed_datagrams_total,
         udp_stats.authentication_rejections_total,
@@ -1289,6 +1297,24 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 let relay = mini_tunnel_relay::RelayServer::new(config);
                 let mut udp_config = mini_tunnel_relay::UdpRelayConfig::new(key)
                     .with_auth_rate(udp_auth_burst, udp_auth_rate_per_second);
+                if let Some(rate) = max_session_bytes_per_second {
+                    udp_config = udp_config.with_max_session_bytes_per_second(
+                        std::num::NonZeroU64::new(rate)
+                            .ok_or("relay session rate must be greater than zero")?,
+                    );
+                }
+                if let Some(rate) = max_network_bytes_per_second {
+                    udp_config = udp_config.with_max_network_bytes_per_second(
+                        std::num::NonZeroU64::new(rate)
+                            .ok_or("relay network rate must be greater than zero")?,
+                    );
+                }
+                if let Some(rate) = max_device_bytes_per_second {
+                    udp_config = udp_config.with_max_device_bytes_per_second(
+                        std::num::NonZeroU64::new(rate)
+                            .ok_or("relay device rate must be greater than zero")?,
+                    );
+                }
                 if let Some(previous) = previous_key {
                     udp_config = udp_config.with_previous_ticket_key(previous);
                 }
@@ -10198,6 +10224,8 @@ mod tests {
         assert!(body.contains("mini_tunnel_udp_relay_forwarded_datagrams_total 0"));
         assert!(body.contains("mini_tunnel_udp_relay_auth_rate_limited_total 1"));
         assert!(body.contains("mini_tunnel_udp_relay_dropped_datagrams_total 2"));
+        assert!(body.contains("mini_tunnel_udp_relay_rate_limited_datagrams_total 0"));
+        assert!(body.contains("mini_tunnel_udp_relay_rate_limited_bytes_total 0"));
         assert!(body.contains("mini_tunnel_udp_relay_send_errors_total 0"));
         assert!(body.contains("mini_tunnel_udp_relay_malformed_datagrams_total 1"));
         assert!(body.contains("mini_tunnel_udp_relay_authentication_rejections_total 0"));
