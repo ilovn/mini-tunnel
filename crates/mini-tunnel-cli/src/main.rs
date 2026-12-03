@@ -1897,7 +1897,23 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                                             has_ice_consent = channel.has_ice_consent_monitor(),
                                             "accepted authenticated mesh channel"
                                         );
-                                        if connected.iter().any(|known| {
+                                        if mesh_candidate_is_blocked_by_ice_validation(
+                                            &validating_peers,
+                                            &peer.device_id,
+                                        ) {
+                                            tracing::debug!(
+                                                channel_id = channel.channel_id(),
+                                                peer_id = %peer.device_id,
+                                                path = channel.transport_name(),
+                                                reason = "peer_ice_path_validation_in_progress",
+                                                "closing mesh candidate while elected path is under ICE probation"
+                                            );
+                                            channel
+                                                .close_async_with_reason(
+                                                    mini_tunnel_agent::PeerChannelCloseReason::PathNotSelected,
+                                                )
+                                                .await;
+                                        } else if connected.iter().any(|known| {
                                             known.0.device_id == peer.device_id
                                                 && known.1.transport_name() == "QUIC/UDP"
                                         }) {
@@ -1956,10 +1972,18 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                                             }
                                         } else {
                                             println!("Connected mesh peer {} at {remote}", peer.device_id);
-                                            let connector = peer_connectors.remove(&peer.device_id).expect("peer connector exists");
-                                            let probe = peer_probes.remove(&peer.device_id).expect("peer probe exists");
-                                            connected.push((peer, channel, remote, connector, probe));
-                                            first_peer_at.get_or_insert_with(tokio::time::Instant::now);
+                                            if let Some(connection) = take_mesh_peer_channel(
+                                                peer,
+                                                channel,
+                                                remote,
+                                                &mut peer_connectors,
+                                                &mut peer_probes,
+                                            )
+                                            .await
+                                            {
+                                                connected.push(connection);
+                                                first_peer_at.get_or_insert_with(tokio::time::Instant::now);
+                                            }
                                         }
                                     }
                                     None => accept_finished = true,
@@ -1973,10 +1997,11 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                                         let peer_already_connected = connected
                                             .iter()
                                             .any(|known| known.0.device_id == peer.device_id);
-                                        let peer_direct_path_validating = validating_peers
-                                            .contains(&peer.device_id)
-                                            && connection.channel.transport_name() == "QUIC/UDP";
-                                        if peer_already_connected || peer_direct_path_validating {
+                                        let peer_path_validating = mesh_candidate_is_blocked_by_ice_validation(
+                                            &validating_peers,
+                                            &peer.device_id,
+                                        );
+                                        if peer_already_connected || peer_path_validating {
                                             connection
                                                 .channel
                                                 .close_async_with_reason(
@@ -2070,19 +2095,29 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                                                     )
                                                     .await;
                                             } else {
-                                                let connector = peer_connectors.remove(&peer.device_id).expect("peer connector exists");
-                                                let probe = peer_probes.remove(&peer.device_id).expect("peer probe exists");
-                                                if require_ice_consent && channel.transport_name() == "QUIC/UDP" {
-                                                    start_mesh_ice_validation(
-                                                        &mut ice_validations,
-                                                        &mut validating_peers,
-                                                        (peer, channel, remote, connector, probe),
-                                                        local_device_id.clone(),
-                                                    );
-                                                } else {
-                                                    println!("Connected mesh peer {} at {remote}", peer.device_id);
-                                                    connected.push((peer, channel, remote, connector, probe));
-                                                    first_peer_at.get_or_insert_with(tokio::time::Instant::now);
+                                                if let Some(connection) = take_mesh_peer_channel(
+                                                    peer,
+                                                    channel,
+                                                    remote,
+                                                    &mut peer_connectors,
+                                                    &mut peer_probes,
+                                                )
+                                                .await
+                                                {
+                                                    if require_ice_consent
+                                                        && connection.1.transport_name() == "QUIC/UDP"
+                                                    {
+                                                        start_mesh_ice_validation(
+                                                            &mut ice_validations,
+                                                            &mut validating_peers,
+                                                            connection,
+                                                            local_device_id.clone(),
+                                                        );
+                                                    } else {
+                                                        println!("Connected mesh peer {} at {remote}", connection.0.device_id);
+                                                        connected.push(connection);
+                                                        first_peer_at.get_or_insert_with(tokio::time::Instant::now);
+                                                    }
                                                 }
                                             }
                                         } else {
@@ -5681,6 +5716,13 @@ fn mesh_channel_is_elected(keep_outbound: bool, transport: &str) -> bool {
     keep_outbound || matches!(transport, "Relay/TLS" | "Relay/QUIC/UDP")
 }
 
+fn mesh_candidate_is_blocked_by_ice_validation(
+    validating_peers: &std::collections::HashSet<String>,
+    peer_id: &str,
+) -> bool {
+    validating_peers.contains(peer_id)
+}
+
 #[derive(Clone)]
 struct TunnelEndpoint {
     endpoint: quinn::Endpoint,
@@ -7379,6 +7421,19 @@ mod tests {
         assert!(mesh_channel_is_elected(false, "Relay/TLS"));
         assert!(!mesh_channel_is_elected(false, "QUIC/UDP"));
         assert!(mesh_channel_is_elected(true, "QUIC/UDP"));
+    }
+
+    #[test]
+    fn mesh_candidates_are_rejected_while_ice_validation_owns_peer_connectors() {
+        let validating_peers = std::collections::HashSet::from(["peer-a".to_owned()]);
+        assert!(mesh_candidate_is_blocked_by_ice_validation(
+            &validating_peers,
+            "peer-a"
+        ));
+        assert!(!mesh_candidate_is_blocked_by_ice_validation(
+            &validating_peers,
+            "peer-b"
+        ));
     }
 
     #[test]
