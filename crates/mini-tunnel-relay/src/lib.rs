@@ -805,11 +805,12 @@ where
         let allowed =
             reserve_session_bytes(forwarding.total_bytes, length as u64, forwarding.max_bytes);
         if allowed > 0 {
-            let was_rate_limited = forwarding
+            let mut reservation = forwarding
                 .bandwidth_limits
                 .acquire(source_device_id, target_device_id, allowed as u64)
                 .await;
-            tokio::io::AsyncWriteExt::write_all(writer, &buffer[..allowed]).await?;
+            let was_rate_limited = reservation.was_rate_limited();
+            write_reserved(writer, &buffer[..allowed], &mut reservation).await?;
             copied = copied.saturating_add(allowed as u64);
             forwarding
                 .total_forwarded_bytes
@@ -826,6 +827,26 @@ where
     }
 }
 
+async fn write_reserved<W: tokio::io::AsyncWrite + Unpin>(
+    writer: &mut W,
+    bytes: &[u8],
+    reservation: &mut BandwidthReservation,
+) -> io::Result<()> {
+    let mut written = 0;
+    while written < bytes.len() {
+        let count = writer.write(&bytes[written..]).await?;
+        if count == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::WriteZero,
+                "relay writer accepted zero bytes",
+            ));
+        }
+        written += count;
+        reservation.record_written(written as u64);
+    }
+    Ok(())
+}
+
 const TOKEN_NANOS_PER_SECOND: u128 = 1_000_000_000;
 const MAX_RATE_BURST_BYTES: u64 = 64 * 1024;
 
@@ -833,6 +854,9 @@ const MAX_RATE_BURST_BYTES: u64 = 64 * 1024;
 struct BandwidthRateLimiter {
     rate_bytes_per_second: NonZeroU64,
     bucket: Mutex<TokenBucket>,
+    pending_refund_bytes: AtomicU64,
+    reservation_generation: AtomicU64,
+    reservation_changed: tokio::sync::Notify,
 }
 
 impl BandwidthRateLimiter {
@@ -842,27 +866,127 @@ impl BandwidthRateLimiter {
         Self {
             rate_bytes_per_second,
             bucket: Mutex::new(TokenBucket::new(rate_bytes_per_second, burst_bytes, now)),
+            pending_refund_bytes: AtomicU64::new(0),
+            reservation_generation: AtomicU64::new(0),
+            reservation_changed: tokio::sync::Notify::new(),
         }
     }
 
-    /// Reserves bytes before sleeping so opposite directions share one aggregate schedule.
-    /// Cancellation can leave debt only in this session's bucket; the session owns and drops it.
-    async fn acquire(&self, bytes: u64) -> bool {
-        let wait =
-            self.bucket
-                .lock()
-                .await
-                .reserve_at(Instant::now(), bytes, self.rate_bytes_per_second);
-        if wait.is_zero() {
-            return false;
+    async fn acquire(self: &Arc<Self>, bytes: u64) -> RateReservation {
+        let mut reservation = RateReservation {
+            limiter: Arc::clone(self),
+            bytes,
+            committed_bytes: 0,
+            was_rate_limited: false,
+        };
+        let mut observed_generation = self.reservation_generation.load(Ordering::Acquire);
+        let mut wait = self.reserve(bytes).await;
+        reservation.was_rate_limited = !wait.is_zero();
+
+        loop {
+            let changed = self.reservation_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+
+            let latest_generation = self.reservation_generation.load(Ordering::Acquire);
+            if latest_generation != observed_generation {
+                observed_generation = latest_generation;
+                wait = reservation.reschedule().await;
+                continue;
+            }
+
+            if wait.is_zero() {
+                return reservation;
+            }
+
+            tokio::select! {
+                biased;
+                () = changed => {
+                    observed_generation = self.reservation_generation.load(Ordering::Acquire);
+                    wait = reservation.reschedule().await;
+                }
+                () = tokio::time::sleep(wait) => return reservation,
+            }
         }
-        tokio::time::sleep(wait).await;
-        true
+    }
+
+    async fn reserve(&self, bytes: u64) -> Duration {
+        let now = Instant::now();
+        let mut bucket = self.bucket.lock().await;
+        let refund = self.pending_refund_bytes.swap(0, Ordering::AcqRel);
+        bucket.refund_at(now, refund, self.rate_bytes_per_second);
+        bucket.reserve_at(now, bytes, self.rate_bytes_per_second)
+    }
+
+    fn refund(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        self.pending_refund_bytes.fetch_add(bytes, Ordering::AcqRel);
+        self.reservation_generation.fetch_add(1, Ordering::AcqRel);
+        self.reservation_changed.notify_waiters();
     }
 }
 
-/// Integer token-bucket accounting. Negative tokens represent bytes already reserved by
-/// concurrent directions and produce strictly ordered wake-up times without sleeping under lock.
+/// A token reservation is charged only for the bytes the relay successfully writes.
+/// Dropping an incomplete reservation refunds its unused bytes and wakes affected waiters.
+struct RateReservation {
+    limiter: Arc<BandwidthRateLimiter>,
+    bytes: u64,
+    committed_bytes: u64,
+    was_rate_limited: bool,
+}
+
+impl RateReservation {
+    async fn reschedule(&mut self) -> Duration {
+        // The previous reservation is already queued for refund. Mark it committed locally while
+        // waiting for the bucket lock so cancellation cannot enqueue the same refund twice.
+        self.committed_bytes = self.bytes;
+        self.limiter.refund_without_wakeup(self.bytes);
+        let wait = self.limiter.reserve(self.bytes).await;
+        self.committed_bytes = 0;
+        self.was_rate_limited |= !wait.is_zero();
+        wait
+    }
+}
+
+impl Drop for RateReservation {
+    fn drop(&mut self) {
+        self.limiter
+            .refund(self.bytes.saturating_sub(self.committed_bytes));
+    }
+}
+
+impl BandwidthRateLimiter {
+    fn refund_without_wakeup(&self, bytes: u64) {
+        if bytes == 0 {
+            return;
+        }
+        self.pending_refund_bytes.fetch_add(bytes, Ordering::AcqRel);
+    }
+}
+
+struct BandwidthReservation {
+    reservations: Vec<RateReservation>,
+    committed_bytes: u64,
+    was_rate_limited: bool,
+}
+
+impl BandwidthReservation {
+    fn was_rate_limited(&self) -> bool {
+        self.was_rate_limited
+    }
+
+    fn record_written(&mut self, cumulative_bytes: u64) {
+        self.committed_bytes = cumulative_bytes;
+        for reservation in &mut self.reservations {
+            reservation.committed_bytes = cumulative_bytes.min(reservation.bytes);
+        }
+    }
+}
+
+/// Integer token-bucket accounting. Negative tokens represent bytes reserved by concurrent
+/// directions. Refunds restore capacity and wake affected waiters to recalculate their deadlines.
 struct TokenBucket {
     burst_bytes: u64,
     tokens: i128,
@@ -888,6 +1012,36 @@ impl TokenBucket {
         requested_bytes: u64,
         rate_bytes_per_second: NonZeroU64,
     ) -> Duration {
+        self.refill_at(now, rate_bytes_per_second);
+        self.tokens = self.tokens.saturating_sub(i128::from(requested_bytes));
+        if self.tokens >= 0 {
+            return Duration::ZERO;
+        }
+
+        let debt = self.tokens.unsigned_abs();
+        let numerator = debt
+            .saturating_mul(TOKEN_NANOS_PER_SECOND)
+            .saturating_sub(self.refill_remainder);
+        let rate = u128::from(rate_bytes_per_second.get());
+        let wait_nanos = numerator.saturating_add(rate - 1) / rate;
+        Duration::from_nanos(u64::try_from(wait_nanos).unwrap_or(u64::MAX))
+    }
+
+    fn refund_at(&mut self, now: Instant, refund_bytes: u64, rate_bytes_per_second: NonZeroU64) {
+        if refund_bytes == 0 {
+            return;
+        }
+        self.refill_at(now, rate_bytes_per_second);
+        self.tokens = self
+            .tokens
+            .saturating_add(i128::from(refund_bytes))
+            .min(i128::from(self.burst_bytes));
+        if self.tokens == i128::from(self.burst_bytes) {
+            self.refill_remainder = 0;
+        }
+    }
+
+    fn refill_at(&mut self, now: Instant, rate_bytes_per_second: NonZeroU64) {
         let elapsed_nanos = now.saturating_duration_since(self.last_refill).as_nanos();
         let scaled_refill = elapsed_nanos
             .saturating_mul(u128::from(rate_bytes_per_second.get()))
@@ -903,23 +1057,11 @@ impl TokenBucket {
             self.refill_remainder = 0;
         }
         self.last_refill = now;
-        self.tokens = self.tokens.saturating_sub(i128::from(requested_bytes));
-        if self.tokens >= 0 {
-            return Duration::ZERO;
-        }
-
-        let debt = self.tokens.unsigned_abs();
-        let numerator = debt
-            .saturating_mul(TOKEN_NANOS_PER_SECOND)
-            .saturating_sub(self.refill_remainder);
-        let rate = u128::from(rate_bytes_per_second.get());
-        let wait_nanos = numerator.saturating_add(rate - 1) / rate;
-        Duration::from_nanos(u64::try_from(wait_nanos).unwrap_or(u64::MAX))
     }
 }
 
 struct SessionBandwidthLimits {
-    session: Option<BandwidthRateLimiter>,
+    session: Option<Arc<BandwidthRateLimiter>>,
     shared: Option<SharedRateLimitLease>,
 }
 
@@ -929,22 +1071,35 @@ impl SessionBandwidthLimits {
             session: inner
                 .config
                 .max_session_bytes_per_second
-                .map(BandwidthRateLimiter::new),
+                .map(|rate| Arc::new(BandwidthRateLimiter::new(rate))),
             shared: inner.shared_bandwidth.lease(first, second),
         }
     }
 
-    async fn acquire(&self, source_device_id: &str, target_device_id: &str, bytes: u64) -> bool {
-        let mut was_rate_limited = false;
+    async fn acquire(
+        &self,
+        source_device_id: &str,
+        target_device_id: &str,
+        bytes: u64,
+    ) -> BandwidthReservation {
+        let mut reservations = Vec::with_capacity(4);
         if let Some(limiter) = &self.session {
-            was_rate_limited |= limiter.acquire(bytes).await;
+            reservations.push(limiter.acquire(bytes).await);
         }
         if let Some(shared) = &self.shared {
-            was_rate_limited |= shared
+            let shared_reservation = shared
                 .acquire(source_device_id, target_device_id, bytes)
                 .await;
+            reservations.extend(shared_reservation.reservations);
         }
-        was_rate_limited
+        let was_rate_limited = reservations
+            .iter()
+            .any(|reservation| reservation.was_rate_limited);
+        BandwidthReservation {
+            reservations,
+            committed_bytes: 0,
+            was_rate_limited,
+        }
     }
 }
 
@@ -1055,17 +1210,29 @@ struct SharedRateLimitLease {
 }
 
 impl SharedRateLimitLease {
-    async fn acquire(&self, source_device_id: &str, target_device_id: &str, bytes: u64) -> bool {
-        let mut was_rate_limited = false;
+    async fn acquire(
+        &self,
+        source_device_id: &str,
+        target_device_id: &str,
+        bytes: u64,
+    ) -> BandwidthReservation {
+        let mut reservations = Vec::with_capacity(3);
         if let Some(limiter) = &self.network_limiter {
-            was_rate_limited |= limiter.acquire(bytes).await;
+            reservations.push(limiter.acquire(bytes).await);
         }
         for device_id in [source_device_id, target_device_id] {
             if let Some(limiter) = self.device_limiters.get(device_id) {
-                was_rate_limited |= limiter.acquire(bytes).await;
+                reservations.push(limiter.acquire(bytes).await);
             }
         }
-        was_rate_limited
+        let was_rate_limited = reservations
+            .iter()
+            .any(|reservation| reservation.was_rate_limited);
+        BandwidthReservation {
+            reservations,
+            committed_bytes: 0,
+            was_rate_limited,
+        }
     }
 }
 
@@ -1288,7 +1455,9 @@ mod tests {
     async fn cancelling_a_waiter_does_not_hold_the_lock_or_affect_another_session() {
         let rate = NonZeroU64::new(10).expect("nonzero rate");
         let closing_session = Arc::new(BandwidthRateLimiter::new(rate));
-        assert!(!closing_session.acquire(10).await);
+        let mut initial = closing_session.acquire(10).await;
+        assert!(!initial.was_rate_limited);
+        initial.committed_bytes = initial.bytes;
         let waiting_session = Arc::clone(&closing_session);
         let waiter = tokio::spawn(async move { waiting_session.acquire(1).await });
 
@@ -1308,15 +1477,186 @@ mod tests {
         .expect("waiter should reserve tokens before sleeping");
         assert!(closing_session.bucket.try_lock().is_ok());
         waiter.abort();
-        assert!(
-            waiter
-                .await
-                .expect_err("waiter is cancelled")
-                .is_cancelled()
+        assert!(matches!(waiter.await, Err(error) if error.is_cancelled()));
+
+        let next_session = Arc::new(BandwidthRateLimiter::new(rate));
+        let mut initial = next_session.acquire(10).await;
+        assert!(!initial.was_rate_limited);
+        initial.committed_bytes = initial.bytes;
+    }
+
+    #[tokio::test]
+    async fn cancelling_earlier_shared_quota_waiter_releases_later_waiter_deadline() {
+        let rate = NonZeroU64::new(10).expect("nonzero rate");
+        let limiter = Arc::new(BandwidthRateLimiter::new(rate));
+        let mut initial = limiter.acquire(10).await;
+        assert!(!initial.was_rate_limited, "consume initial burst");
+        initial.committed_bytes = initial.bytes;
+
+        let earlier_limiter = Arc::clone(&limiter);
+        let earlier = tokio::spawn(async move { earlier_limiter.acquire(10).await });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if limiter.bucket.lock().await.tokens <= -10 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("earlier waiter should reserve shared quota");
+
+        let later_limiter = Arc::clone(&limiter);
+        let later = tokio::spawn(async move {
+            let mut reservation = later_limiter.acquire(10).await;
+            reservation.committed_bytes = reservation.bytes;
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if limiter.bucket.lock().await.tokens <= -20 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("later waiter should reserve behind the earlier waiter");
+
+        earlier.abort();
+        assert!(matches!(earlier.await, Err(error) if error.is_cancelled()));
+        tokio::time::timeout(Duration::from_millis(1500), later)
+            .await
+            .expect("later waiter should be rescheduled after cancelled reservation")
+            .expect("later waiter task should complete");
+    }
+
+    #[tokio::test]
+    async fn cancelling_later_shared_quota_waiter_preserves_earlier_deadline() {
+        let rate = NonZeroU64::new(10).expect("nonzero rate");
+        let limiter = Arc::new(BandwidthRateLimiter::new(rate));
+        let mut initial = limiter.acquire(10).await;
+        initial.committed_bytes = initial.bytes;
+
+        let earlier_limiter = Arc::clone(&limiter);
+        let earlier = tokio::spawn(async move {
+            let mut reservation = earlier_limiter.acquire(10).await;
+            reservation.committed_bytes = reservation.bytes;
+        });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if limiter.bucket.lock().await.tokens <= -10 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("earlier waiter should reserve shared quota");
+
+        let later_limiter = Arc::clone(&limiter);
+        let later = tokio::spawn(async move { later_limiter.acquire(10).await });
+        tokio::time::timeout(Duration::from_secs(1), async {
+            loop {
+                if limiter.bucket.lock().await.tokens <= -20 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("later waiter should reserve behind the earlier waiter");
+
+        later.abort();
+        assert!(matches!(later.await, Err(error) if error.is_cancelled()));
+        tokio::time::timeout(Duration::from_millis(1500), earlier)
+            .await
+            .expect("cancelling later reservation must not extend earlier wait")
+            .expect("earlier waiter task should complete");
+    }
+
+    #[tokio::test]
+    async fn partial_relay_write_refunds_only_unwritten_bytes_across_shared_buckets() {
+        let rate = NonZeroU64::new(20).expect("nonzero rate");
+        let registry = Arc::new(SharedBandwidthRegistry::new(Some(rate), Some(rate)));
+        let a = identity(95);
+        let b = identity(96);
+        let (a_to_b, b_to_a) = pair_claims(&a, &b, "partial-write-net", 8, 11);
+        let lease = registry.lease(&a_to_b, &b_to_a).expect("quota lease");
+        let mut reservations = lease
+            .acquire(&a_to_b.source_device_id, &a_to_b.target_device_id, 12)
+            .await;
+        assert!(!reservations.was_rate_limited());
+        reservations.record_written(5);
+
+        let network = reservations.reservations[0].limiter.clone();
+        let device_a = reservations.reservations[1].limiter.clone();
+        let device_b = reservations.reservations[2].limiter.clone();
+        drop(reservations);
+
+        for limiter in [network, device_a, device_b] {
+            assert_eq!(limiter.pending_refund_bytes.load(Ordering::Acquire), 7);
+            let wait = limiter.reserve(15).await;
+            assert_eq!(wait, Duration::ZERO, "only five bytes remain charged");
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_while_waiting_for_device_quota_refunds_prior_network_reservation() {
+        let network_rate = NonZeroU64::new(1_000).expect("nonzero network rate");
+        let device_rate = NonZeroU64::new(100).expect("nonzero device rate");
+        let registry = Arc::new(SharedBandwidthRegistry::new(
+            Some(network_rate),
+            Some(device_rate),
+        ));
+        let a = identity(97);
+        let b = identity(98);
+        let (a_to_b, b_to_a) = pair_claims(&a, &b, "multi-bucket-cancel-net", 9, 13);
+        let lease = registry.lease(&a_to_b, &b_to_a).expect("quota lease");
+        let network = Arc::clone(lease.network_limiter.as_ref().expect("network limiter"));
+        let device_a = Arc::clone(
+            lease
+                .device_limiters
+                .get(&a_to_b.source_device_id)
+                .expect("source device limiter"),
         );
 
-        let next_session = BandwidthRateLimiter::new(rate);
-        assert!(!next_session.acquire(10).await);
+        let mut network_use = network.acquire(1_000).await;
+        network_use.committed_bytes = 1_000;
+        let mut device_use = device_a.acquire(100).await;
+        device_use.committed_bytes = 100;
+
+        let waiting_lease = lease;
+        let waiting = tokio::spawn(async move {
+            waiting_lease
+                .acquire(&a_to_b.source_device_id, &a_to_b.target_device_id, 100)
+                .await
+        });
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if network.bucket.lock().await.tokens <= -100 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("waiter should reserve network quota");
+
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if device_a.bucket.lock().await.tokens < 0 {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("waiter should advance from network quota to device quota");
+
+        waiting.abort();
+        assert!(matches!(waiting.await, Err(error) if error.is_cancelled()));
+        assert_eq!(network.pending_refund_bytes.load(Ordering::Acquire), 100);
+        assert_eq!(device_a.pending_refund_bytes.load(Ordering::Acquire), 100);
     }
 
     #[test]
@@ -1564,19 +1904,19 @@ mod tests {
         let (a_to_b, b_to_a) = pair_claims(&a, &b, "network-one", 4, 7);
         let lease = registry.lease(&a_to_b, &b_to_a).expect("quota lease");
 
-        assert!(
-            !lease
-                .acquire(&a_to_b.source_device_id, &a_to_b.target_device_id, 1)
-                .await
-        );
-        assert!(
-            tokio::time::timeout(
-                Duration::from_secs(4),
-                lease.acquire(&a_to_b.target_device_id, &a_to_b.source_device_id, 1)
-            )
-            .await
-            .expect("reverse direction remains bounded")
-        );
+        let mut first = lease
+            .acquire(&a_to_b.source_device_id, &a_to_b.target_device_id, 1)
+            .await;
+        assert!(!first.was_rate_limited());
+        first.record_written(1);
+        let mut reverse = tokio::time::timeout(
+            Duration::from_secs(4),
+            lease.acquire(&a_to_b.target_device_id, &a_to_b.source_device_id, 1),
+        )
+        .await
+        .expect("reverse direction remains bounded");
+        assert!(reverse.was_rate_limited());
+        reverse.record_written(1);
     }
 
     async fn connect_and_authenticate(
