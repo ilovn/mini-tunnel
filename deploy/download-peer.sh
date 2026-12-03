@@ -135,8 +135,6 @@ fi
 artifact_name=$(python3 "$script_dir/release_artifact.py" "$platform" "$architecture") || die "unsupported platform and architecture"
 
 api_base=https://api.github.com
-auth_header=()
-[[ -z "${GITHUB_TOKEN:-}" ]] || auth_header=(--header "Authorization: Bearer $GITHUB_TOKEN")
 
 temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/mini-tunnel-download.XXXXXX")
 metadata_tmp=
@@ -151,11 +149,11 @@ trap cleanup EXIT
 api_get() {
   local path=$1 output=$2
   path="/repos/$repository$path"
-  if ! curl --silent --show-error --fail --location --retry 3 --retry-delay 2 \
+  if ! python3 "$script_dir/curl_with_github_token.py" \
+    --silent --show-error --fail --location --retry 3 --retry-delay 2 \
     --connect-timeout 15 --max-time 60 \
     --header 'Accept: application/vnd.github+json' \
     --header 'X-GitHub-Api-Version: 2022-11-28' \
-    "${auth_header[@]}" \
     --output "$output" "$api_base$path"; then
     printf 'GitHub API request failed: %s\n' "$api_base$path" >&2
     if [[ -s "$output" ]]; then
@@ -447,9 +445,9 @@ returned_name=$(run_field "$artifact_json" name)
 
 artifact_zip="$temp_dir/artifact.zip"
 printf 'Downloading artifact ZIP...\n' >&2
-curl --silent --show-error --fail --location --retry 3 --retry-delay 2 \
+python3 "$script_dir/curl_with_github_token.py" \
+  --silent --show-error --fail --location --retry 3 --retry-delay 2 \
   --connect-timeout 15 --max-time 600 \
-  "${auth_header[@]}" \
   --output "$artifact_zip" \
   "$api_base/repos/$repository/actions/artifacts/$artifact_id/zip"
 
