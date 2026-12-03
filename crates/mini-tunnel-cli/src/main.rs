@@ -271,21 +271,21 @@ enum RelayCommand {
             default_value_t = 1_073_741_824
         )]
         max_session_bytes: u64,
-        /// Optional aggregate bytes per second shared by both directions of each TCP or UDP session.
+        /// Optional bytes per second shared by each session's directions; enforced separately for TCP and UDP.
         #[arg(
             long,
             env = "MINI_TUNNEL_RELAY_MAX_SESSION_BYTES_PER_SECOND",
             value_parser = parse_positive_u64
         )]
         max_session_bytes_per_second: Option<u64>,
-        /// Optional aggregate bytes per second shared across all TCP and UDP sessions in a network.
+        /// Optional bytes per second shared across sessions in each transport (TCP and UDP separately) per network.
         #[arg(
             long,
             env = "MINI_TUNNEL_RELAY_MAX_NETWORK_BYTES_PER_SECOND",
             value_parser = parse_positive_u64
         )]
         max_network_bytes_per_second: Option<u64>,
-        /// Optional aggregate bytes per second shared across all TCP and UDP sessions for one device.
+        /// Optional bytes per second shared across sessions in each transport (TCP and UDP separately) per device.
         #[arg(
             long,
             env = "MINI_TUNNEL_RELAY_MAX_DEVICE_BYTES_PER_SECOND",
@@ -841,13 +841,13 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
          # HELP mini_tunnel_relay_bytes_forwarded_total Bytes forwarded across all sessions.\n\
          # TYPE mini_tunnel_relay_bytes_forwarded_total counter\n\
          mini_tunnel_relay_bytes_forwarded_total {}\n\
-         # HELP mini_tunnel_relay_max_session_bytes_per_second Configured aggregate TCP and UDP session rate limit; zero means unlimited.\n\
+         # HELP mini_tunnel_relay_max_session_bytes_per_second Configured session rate independently enforced for TCP and UDP; zero means unlimited.\n\
          # TYPE mini_tunnel_relay_max_session_bytes_per_second gauge\n\
          mini_tunnel_relay_max_session_bytes_per_second {}\n\
-         # HELP mini_tunnel_relay_max_network_bytes_per_second Configured aggregate per-network TCP and UDP relay rate limit per process; zero means unlimited.\n\
+         # HELP mini_tunnel_relay_max_network_bytes_per_second Configured per-network rate independently enforced for TCP and UDP per process; zero means unlimited.\n\
          # TYPE mini_tunnel_relay_max_network_bytes_per_second gauge\n\
          mini_tunnel_relay_max_network_bytes_per_second {}\n\
-         # HELP mini_tunnel_relay_max_device_bytes_per_second Configured aggregate per-device TCP and UDP relay rate limit per process; zero means unlimited.\n\
+         # HELP mini_tunnel_relay_max_device_bytes_per_second Configured per-device rate independently enforced for TCP and UDP per process; zero means unlimited.\n\
          # TYPE mini_tunnel_relay_max_device_bytes_per_second gauge\n\
          mini_tunnel_relay_max_device_bytes_per_second {}\n\
          # HELP mini_tunnel_relay_rate_limited_bytes_total Bytes forwarded after waiting for any configured session, network, or device rate limit.\n\
