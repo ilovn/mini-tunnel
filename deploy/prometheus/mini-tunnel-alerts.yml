@@ -133,3 +133,13 @@ groups:
           summary: mini-tunnel UDP Relay is rate-limiting authentication traffic
           description: More than 100 UDP authentication packets were rate-limited in five minutes for at least two minutes; inspect source churn and peer connection retries before adjusting limits.
           runbook: deploy/systemd/README.md#monitoring-and-alerts
+
+      - alert: MiniTunnelUdpRelayBandwidthQuotaDrops
+        expr: increase(mini_tunnel_udp_relay_rate_limited_datagrams_total{job="mini-tunnel-relay"}[5m]) > 100
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: mini-tunnel UDP Relay is persistently dropping traffic at configured bandwidth quotas
+          description: More than 100 UDP datagrams were dropped by session, network, or device byte-rate limits in five minutes for at least two minutes; confirm the configured quotas are intentional and inspect affected peer quality before changing them.
+          runbook: deploy/systemd/README.md#monitoring-and-alerts

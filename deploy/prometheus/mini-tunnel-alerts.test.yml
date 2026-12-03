@@ -290,3 +290,32 @@ tests:
       - eval_time: 7m
         alertname: MiniTunnelUdpRelayAuthenticationRateLimited
         exp_alerts: []
+
+  - name: fires for sustained UDP Relay bandwidth quota drops
+    interval: 1m
+    input_series:
+      - series: 'mini_tunnel_udp_relay_rate_limited_datagrams_total{job="mini-tunnel-relay",instance="relay.internal:42002"}'
+        values: '0 40 80 120 160 200 240 280 320'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: MiniTunnelUdpRelayBandwidthQuotaDrops
+        exp_alerts:
+          - exp_labels:
+              job: mini-tunnel-relay
+              instance: relay.internal:42002
+              severity: warning
+              alertname: MiniTunnelUdpRelayBandwidthQuotaDrops
+            exp_annotations:
+              summary: mini-tunnel UDP Relay is persistently dropping traffic at configured bandwidth quotas
+              description: More than 100 UDP datagrams were dropped by session, network, or device byte-rate limits in five minutes for at least two minutes; confirm the configured quotas are intentional and inspect affected peer quality before changing them.
+              runbook: deploy/systemd/README.md#monitoring-and-alerts
+
+  - name: stays quiet below UDP Relay bandwidth quota drop threshold
+    interval: 1m
+    input_series:
+      - series: 'mini_tunnel_udp_relay_rate_limited_datagrams_total{job="mini-tunnel-relay",instance="relay.internal:42002"}'
+        values: '0 5 10 15 20 25 30 35 40'
+    alert_rule_test:
+      - eval_time: 7m
+        alertname: MiniTunnelUdpRelayBandwidthQuotaDrops
+        exp_alerts: []
