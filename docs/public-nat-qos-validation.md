@@ -2,6 +2,13 @@
 
 Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy verifies packet rewriting and session behavior, but it does not establish interoperability across public NATs. The VPS, domestic NAT, Windows, and cross-border runs below are individual topology samples; they do not complete the broader NAT/QoS matrix.
 
+### Current-main Windows UDP Relay QoS fallback and recovery (`3a1d30e`, 2026-12-04)
+
+- Exact-main Windows x64 and Linux x86_64 prebuilt artifacts from [Release staging run 47342548828](https://github.com/ilovn/mini-tunnel/actions/runs/47342548828) passed checksum and Sigstore provenance verification; all artifact jobs succeeded and publish was skipped. Neither endpoint built from source.
+- Direct ICE failed across all four tested candidate-pair types, so this is not a direct P2P NAT/QoS result. The peers instead established authenticated `Relay/QUIC/UDP`; baseline probes passed 5/5 each way.
+- A narrowly scoped 35% random UDP impairment on the unique test UDP Relay path triggered authenticated `Relay/TLS`. Both directions passed 25/25 overlay probes during fallback; TCP samples passed 10/10 each way. A pre-armed systemd rollback removed the impairment table automatically. Both peers completed UDP Relay health probation and returned to `Relay/QUIC/UDP` about 95–98 seconds later, with zero missed probes in the captured stable interval.
+- Test resources were removed; Windows YunShu remained stopped and its default route was preserved. Guangzhou production Coordinator/Relay and its default route remained intact. See the [detailed Windows report](testing/windows-udp-relay-qos-fallback-2026-12.md). This is one Windows VM ↔ Guangzhou sample; the public NAT/QoS matrix remains incomplete.
+
 ### Exact-current-main Windows UDP fallback and recovery (`c9bb311`, 2026-12-04)
 
 - Exact-main Windows x64 and Linux x86_64 prebuilt artifacts passed checksum and provenance verification. CI run [47243129395](https://github.com/ilovn/mini-tunnel/actions/runs/47243129395) and staging run [47245694703](https://github.com/ilovn/mini-tunnel/actions/runs/47245694703) succeeded; the release publish job was skipped. Neither endpoint built from source.
