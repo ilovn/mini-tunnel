@@ -410,6 +410,7 @@ const PATH_CANDIDATE_BINDING_ACK: u8 = 4;
 const PATH_CONTROL_RETRY_INTERVAL: Duration = Duration::from_millis(150);
 const PATH_PROMOTION_OFFER_TTL: Duration = Duration::from_secs(3);
 const PATH_CANDIDATE_BINDING_TTL: Duration = Duration::from_secs(15);
+const PATH_CANDIDATE_BINDING_TIMEOUT: Duration = Duration::from_secs(2);
 pub const HEALTH_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -601,7 +602,7 @@ impl PeerChannel {
             return false;
         }
         let deadline = tokio::time::Instant::now() + timeout;
-        let binding_timeout = timeout.min(Duration::from_secs(2)) / 2;
+        let binding_timeout = timeout.min(PATH_CANDIDATE_BINDING_TIMEOUT * 2) / 2;
         let binding =
             match tokio::time::timeout(binding_timeout, candidate.exchange_direct_path_binding())
                 .await
@@ -624,7 +625,7 @@ impl PeerChannel {
         offer[..8].copy_from_slice(&PATH_CONTROL_PREFIX);
         offer[8] = PATH_CANDIDATE_BINDING_OFFER;
         offer[9..].copy_from_slice(&local_nonce);
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let deadline = tokio::time::Instant::now() + PATH_CANDIDATE_BINDING_TIMEOUT;
         let mut next_retry = tokio::time::Instant::now();
         let mut completed: Option<([u8; 32], tokio::time::Instant)> = None;
         loop {
@@ -3524,7 +3525,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn direct_path_promotion_requires_and_accepts_peer_readiness() {
+    async fn direct_path_promotion_retries_dropped_controls_after_peer_delay() {
         let temp = std::env::temp_dir().join(format!(
             "mini-tunnel-path-promotion-{}",
             uuid::Uuid::new_v4()
@@ -3574,17 +3575,22 @@ mod tests {
         let reader_b = std::sync::Arc::clone(&channel_b);
         let task_a = tokio::spawn(async move { while reader_a.recv_packet().await.is_ok() {} });
         let task_b = tokio::spawn(async move { while reader_b.recv_packet().await.is_ok() {} });
-        let (ready_a, ready_b) = tokio::time::timeout(Duration::from_secs(5), async {
+        let (ready_a, ready_b) = tokio::time::timeout(Duration::from_secs(8), async {
             tokio::join!(
-                channel_a.negotiate_direct_path_promotion(&candidate_a, Duration::from_secs(3)),
-                channel_b.negotiate_direct_path_promotion(&candidate_b, Duration::from_secs(3))
+                channel_a.negotiate_direct_path_promotion(&candidate_a, Duration::from_secs(5)),
+                async {
+                    tokio::time::sleep(Duration::from_millis(1200)).await;
+                    channel_b
+                        .negotiate_direct_path_promotion(&candidate_b, Duration::from_secs(5))
+                        .await
+                }
             )
         })
         .await
-        .expect("promotion negotiation completes");
+        .expect("promotion negotiation completes after a bounded peer delay");
         assert!(
             ready_a && ready_b,
-            "both locally healthy peers confirm promotion after dropped control frames are retried (a={ready_a}, b={ready_b}, candidate_a={:?}, candidate_b={:?})",
+            "both locally healthy peers confirm promotion after dropped frames and a delayed peer (a={ready_a}, b={ready_b}, candidate_a={:?}, candidate_b={:?})",
             candidate_a
                 .path_promotion
                 .lock()

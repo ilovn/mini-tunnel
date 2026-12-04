@@ -1463,7 +1463,7 @@ async fn receive_mesh_peer(receiver: MeshPeerReceiver) {
                             && path_rank(candidate.transport_name())
                                 < path_rank(coordination_channel.transport_name())
                             && !coordination_channel
-                                .negotiate_direct_path_promotion(candidate, Duration::from_secs(3))
+                                .negotiate_direct_path_promotion(candidate, Duration::from_secs(5))
                                 .await
                         {
                             tracing::warn!(
