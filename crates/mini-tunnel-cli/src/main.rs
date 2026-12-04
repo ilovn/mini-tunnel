@@ -3642,13 +3642,6 @@ impl IceProbeValidation {
     }
 }
 
-async fn bounded_recovery_dial<T, F>(future: F) -> Result<T, mini_tunnel_agent::IdentityError>
-where
-    F: Future<Output = Result<T, mini_tunnel_agent::IdentityError>>,
-{
-    bounded_recovery_dial_with_timeout(DIRECT_RECOVERY_DIAL_TIMEOUT, future).await
-}
-
 async fn bounded_recovery_dial_with_timeout<T, F>(
     timeout: Duration,
     future: F,
@@ -3668,6 +3661,15 @@ where
 
 const RELIABLE_RELAY_RACE_DELAY: Duration = Duration::from_millis(250);
 const DIRECT_RELAY_RACE_DELAY: Duration = Duration::from_secs(5);
+const UDP_RELAY_RECOVERY_DIAL_TIMEOUT: Duration = Duration::from_secs(55);
+
+fn recovery_candidate_dial_timeout(try_udp_relay: bool, udp_relay_configured: bool) -> Duration {
+    if try_udp_relay && udp_relay_configured {
+        UDP_RELAY_RECOVERY_DIAL_TIMEOUT
+    } else {
+        DIRECT_RECOVERY_DIAL_TIMEOUT
+    }
+}
 
 #[derive(Debug)]
 enum MeshConnectAttemptError {
@@ -4228,19 +4230,26 @@ fn build_mesh_peer_connectors(
                 let peer = peer.clone();
                 Box::pin(async move {
                     let probe_relays = udp_recovery_probe_endpoints(relay_endpoints, try_udp_relay);
-                    let connection = match bounded_recovery_dial(connect_mesh_peer(
-                        &endpoint,
-                        &network_id,
-                        &coordinator_url,
-                        &identity,
-                        &peer,
-                        probe_relays,
-                        MeshPeerConnectOptions {
-                            reliable_only: false,
-                            ice_probe_validation: IceProbeValidation::Recovery,
-                            early_ice_monitor_tx: None,
-                        },
-                    ))
+                    let dial_timeout = recovery_candidate_dial_timeout(
+                        try_udp_relay,
+                        relay_endpoints.udp.is_some(),
+                    );
+                    let connection = match bounded_recovery_dial_with_timeout(
+                        dial_timeout,
+                        connect_mesh_peer(
+                            &endpoint,
+                            &network_id,
+                            &coordinator_url,
+                            &identity,
+                            &peer,
+                            probe_relays,
+                            MeshPeerConnectOptions {
+                                reliable_only: false,
+                                ice_probe_validation: IceProbeValidation::Recovery,
+                                early_ice_monitor_tx: None,
+                            },
+                        ),
+                    )
                     .await
                     {
                         Ok(connection) => connection,
@@ -4298,7 +4307,11 @@ fn build_mesh_peer_connectors(
                             "discarded queued accepted channels before direct recovery"
                         );
                     }
-                    let dial_result = bounded_recovery_dial(async {
+                    let dial_timeout = recovery_candidate_dial_timeout(
+                        use_udp_relay,
+                        relay_endpoints.udp.is_some(),
+                    );
+                    let dial_result = bounded_recovery_dial_with_timeout(dial_timeout, async {
                         let direct_result = async {
                             let mut monitor = select_current_ice_peer_address(
                                 &endpoint,
@@ -7425,6 +7438,23 @@ mod tests {
         assert!(mesh_channel_is_elected(false, "Relay/TLS"));
         assert!(!mesh_channel_is_elected(false, "QUIC/UDP"));
         assert!(mesh_channel_is_elected(true, "QUIC/UDP"));
+    }
+
+    #[test]
+    fn udp_relay_recovery_deadline_allows_pairing_and_quic_handshake() {
+        assert_eq!(
+            recovery_candidate_dial_timeout(true, true),
+            UDP_RELAY_RECOVERY_DIAL_TIMEOUT
+        );
+        assert!(UDP_RELAY_RECOVERY_DIAL_TIMEOUT > Duration::from_secs(35));
+        assert_eq!(
+            recovery_candidate_dial_timeout(false, true),
+            DIRECT_RECOVERY_DIAL_TIMEOUT
+        );
+        assert_eq!(
+            recovery_candidate_dial_timeout(true, false),
+            DIRECT_RECOVERY_DIAL_TIMEOUT
+        );
     }
 
     #[test]
