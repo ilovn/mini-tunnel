@@ -19,8 +19,8 @@ tests:
               severity: warning
               alertname: MiniTunnelRelayClassificationMetricsMissing
             exp_annotations:
-              summary: mini-tunnel Relay does not expose classified handshake metrics
-              description: The Relay scrape is healthy but failure-class counters are absent, so public listener noise cannot be separated from pairing or server failures. Upgrade the Relay before relying on classification-based availability alerts.
+              summary: mini-tunnel Relay does not expose classified failure metrics
+              description: The Relay scrape is healthy but one or more classified TCP or UDP failure counters are absent, so listener noise cannot be separated from ticket, pairing, or server failures. Upgrade the Relay before relying on classification-based alerts.
               runbook: deploy/systemd/README.md#monitoring-and-alerts
 
   - name: stays quiet when all relay classification metrics exist
@@ -43,6 +43,16 @@ tests:
       - series: 'mini_tunnel_relay_io_failures_total{job="mini-tunnel-relay",instance="relay.internal:42002"}'
         values: '0 0 0 0 0 0 0 0 0'
       - series: 'mini_tunnel_relay_internal_failures_total{job="mini-tunnel-relay",instance="relay.internal:42002"}'
+        values: '0 0 0 0 0 0 0 0 0'
+      - series: 'mini_tunnel_udp_relay_authentication_rejections_total{job="mini-tunnel-relay",instance="relay.internal:42002"}'
+        values: '0 0 0 0 0 0 0 0 0'
+      - series: 'mini_tunnel_udp_relay_auth_rejections_total{job="mini-tunnel-relay",instance="relay.internal:42002",reason="invalid_ticket"}'
+        values: '0 0 0 0 0 0 0 0 0'
+      - series: 'mini_tunnel_udp_relay_ticket_rejections_total{job="mini-tunnel-relay",instance="relay.internal:42002",reason="invalid_payload_or_signature"}'
+        values: '0 0 0 0 0 0 0 0 0'
+      - series: 'mini_tunnel_udp_relay_ticket_rejections_total{job="mini-tunnel-relay",instance="relay.internal:42002",reason="expired"}'
+        values: '0 0 0 0 0 0 0 0 0'
+      - series: 'mini_tunnel_udp_relay_ticket_rejections_total{job="mini-tunnel-relay",instance="relay.internal:42002",reason="excessive_lifetime"}'
         values: '0 0 0 0 0 0 0 0 0'
     alert_rule_test:
       - eval_time: 7m
@@ -289,6 +299,35 @@ tests:
     alert_rule_test:
       - eval_time: 7m
         alertname: MiniTunnelUdpRelayAuthenticationRateLimited
+        exp_alerts: []
+
+  - name: fires for a sustained spike in UDP Relay authentication rejections
+    interval: 1m
+    input_series:
+      - series: 'mini_tunnel_udp_relay_authentication_rejections_total{job="mini-tunnel-relay",instance="relay.internal:42002"}'
+        values: '0 30 60 90 120 150 180 210 240 270'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: MiniTunnelUdpRelayAuthenticationRejections
+        exp_alerts:
+          - exp_labels:
+              job: mini-tunnel-relay
+              instance: relay.internal:42002
+              severity: warning
+              alertname: MiniTunnelUdpRelayAuthenticationRejections
+            exp_annotations:
+              summary: mini-tunnel UDP Relay is rejecting an unusual volume of authentication attempts
+              description: More than 100 UDP authentication or replay rejections occurred in five minutes for at least two minutes; inspect the bounded ticket-rejection breakdown and peer reconnect logs. This counter does not by itself mean overlay forwarding is failing.
+              runbook: deploy/systemd/README.md#monitoring-and-alerts
+
+  - name: stays quiet below UDP Relay authentication rejection threshold
+    interval: 1m
+    input_series:
+      - series: 'mini_tunnel_udp_relay_authentication_rejections_total{job="mini-tunnel-relay",instance="relay.internal:42002"}'
+        values: '0 10 20 30 40 50 60 70 80 90 100'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: MiniTunnelUdpRelayAuthenticationRejections
         exp_alerts: []
 
   - name: fires for sustained UDP Relay bandwidth quota drops
