@@ -406,6 +406,14 @@ pub struct PathQualityTracker {
 }
 
 impl PathQualityTracker {
+    fn with_baseline(snapshot: crate::PeerHealthSnapshot) -> Self {
+        Self {
+            last_successes: snapshot.probes_succeeded,
+            last_missed: snapshot.probes_missed,
+            ..Self::default()
+        }
+    }
+
     /// Require three probes per window and the configured consecutive bad windows before degrading.
     pub fn observe(&mut self, snapshot: crate::PeerHealthSnapshot) -> bool {
         self.last_window_healthy = false;
@@ -1082,9 +1090,9 @@ async fn receive_mesh_peer(receiver: MeshPeerReceiver) {
         );
         let mut ice_consent_degraded = active.ice_consent_degraded_receiver();
         let mut last_ice_consent_degraded = false;
-        let mut quality = PathQualityTracker::default();
         let mut health_status_windows = 0_u8;
         let initial_health = active.health_snapshot();
+        let mut quality = PathQualityTracker::with_baseline(initial_health);
         let mut last_health_successes = initial_health.probes_succeeded;
         let mut last_health_missed = initial_health.probes_missed;
         let mut unresolved_health_misses = 0_u64;
@@ -3440,6 +3448,39 @@ mod tests {
             assert!(!tracker.observe(snapshot));
         }
         snapshot.probes_succeeded += 3;
+        assert!(tracker.observe(snapshot));
+    }
+
+    #[test]
+    fn path_quality_ignores_probe_history_before_path_activation() {
+        let initial_health = crate::PeerHealthSnapshot {
+            rtt: Some(Duration::from_millis(500)),
+            probes_succeeded: 0,
+            probes_missed: 3,
+        };
+        let mut tracker = PathQualityTracker {
+            policy: Some(PathQualityPolicy {
+                max_rtt: Duration::from_millis(350),
+                max_loss_percent: 20,
+                bad_windows: 3,
+            }),
+            ..PathQualityTracker::with_baseline(initial_health)
+        };
+        let mut snapshot = initial_health;
+
+        // Candidate setup/probation failures predate activation and must not form a bad window.
+        snapshot.probes_succeeded += 3;
+        snapshot.rtt = Some(Duration::from_millis(50));
+        assert!(!tracker.observe(snapshot));
+        assert_eq!(tracker.bad_windows, 0);
+
+        // Hysteresis still reacts to bad windows observed after activation.
+        snapshot.rtt = Some(Duration::from_millis(500));
+        for _ in 0..2 {
+            snapshot.probes_missed += 3;
+            assert!(!tracker.observe(snapshot));
+        }
+        snapshot.probes_missed += 3;
         assert!(tracker.observe(snapshot));
     }
 
