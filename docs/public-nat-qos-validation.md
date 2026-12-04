@@ -2,6 +2,14 @@
 
 Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy verifies packet rewriting and session behavior, but it does not establish interoperability across public NATs. The VPS, domestic NAT, Windows, and cross-border runs below are individual topology samples; they do not complete the broader NAT/QoS matrix.
 
+### Exact-head Windows VMware NAT ↔ Docker NAT UDP QoS fallback and recovery (`8a5486a`, 2026-12-05)
+
+- Exact-head Windows x64 and Linux x86_64 artifacts from [Release staging run 47383329565](https://github.com/ilovn/mini-tunnel/actions/runs/47383329565) passed checksum and GitHub artifact provenance verification; neither endpoint built from source.
+- Windows VMware NAT and Docker NAT peers joined a fresh network over authenticated `Relay/QUIC/UDP`. Direct ICE did not nominate any candidate pair. Baseline overlay probes passed 20/20 in both directions with 0% loss.
+- A narrowly scoped 35% random-loss rule on the unique test UDP Relay port triggered authenticated `Relay/TLS`; both directions continued to pass overlay probes (10/10 each). The pre-armed rollback timers completed and removed the nftables test table. After UDP Relay health probation, the peers returned to `Relay/QUIC/UDP`; recovered probes passed 20/20 in both directions with 0% loss.
+- Temporary Windows/Docker peer state, routes, files, test membership, and Guangzhou units/listeners were removed. Windows gateway and YunShu state, Docker EasyTier `tun0` and default route, Guangzhou production Coordinator/Relay and default route were preserved. See the [detailed report](testing/windows-docker-nat-udp-qos-exact-head-8a5486a-2026-12.md).
+- This validates fallback and recovery on one relayed Windows-plus-Docker NAT topology. It does not demonstrate direct P2P or complete the public NAT/QoS matrix.
+
 ### Exact-head Windows VMware NAT ↔ Docker NAT overlay (`0628fb9`, 2026-12-05)
 
 - Exact-head prebuilt Windows x64 and Linux x86_64 artifacts from [Release staging run 47374199347](https://github.com/ilovn/mini-tunnel/actions/runs/47374199347) passed checksum and Sigstore provenance verification; neither endpoint built from source.
