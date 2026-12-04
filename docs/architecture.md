@@ -141,6 +141,8 @@ TCP fallback 的帧格式：`u32_be frame_length | encrypted_packet`，最大 fr
 
 Mesh 将可靠 Relay 通道作为待命路径时，丢弃日志通过 `reason` 区分接收任务结束（`receive_task_finished`）和连续两次健康探测未通过（`consecutive_probe_misses`），同时记录路径、累计成功/失败探测数、连续漏探测数及 RTT，便于将对端关闭与探测退化分开诊断。该字段只改进可观测性，不改变重连或路径选择策略。
 
+TCP Relay 的默认配对等待为 40 秒；peer 客户端在完成 ticket 认证后最多等待 4 秒接收 `RELAY_READY`。对端未加入时，客户端关闭本次连接并由 mesh fallback 按 full-jitter 退避重试，避免单次未配对尝试阻塞整个重连循环。该限制只覆盖 Relay 配对等待，不改变认证、UDP 健康阈值或 UDP Relay probation；对端进程不可用期间无法承诺 overlay 转发恢复。
+
 Coordinator 现可使用 PostgreSQL 作为多实例共享事实源：网络、邀请、成员/IPv4 租约、候选、短期 ICE 凭证和 relay ticket 配对均在数据库事务中读取或更新；JSON 快照继续用于单进程部署与显式迁移/回滚。应用启动只校验 schema，不自动执行 DDL；由独立 owner 凭据运行迁移，服务进程使用受限 DML 角色。当前实现用单一数据库事务锁保护既有内存领域逻辑，跨实例写入正确但会串行化，适合 MVP 高可用部署，不承诺随副本线性扩展写吞吐。数据库故障时 API/health readiness fail closed，不回退到空状态。
 
 ## 10. 技术模块建议
