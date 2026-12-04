@@ -2,6 +2,13 @@
 
 Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy verifies packet rewriting and session behavior, but it does not establish interoperability across public NATs. The VPS, domestic NAT, Windows, and cross-border runs below are individual topology samples; they do not complete the broader NAT/QoS matrix.
 
+### Current-main Windows VMware UDP fallback and recovery (`c87cae1`, 2026-12-04)
+
+- Exact-main Linux x86_64 and Windows x64 prebuilt artifacts from [CI run 47228019449](https://github.com/ilovn/mini-tunnel/actions/runs/47228019449) and [Release staging run 47231016364](https://github.com/ilovn/mini-tunnel/actions/runs/47231016364) passed checksum and provenance verification; staging did not publish a release. Neither endpoint built from source.
+- With UDP blocked only for the Windows executable, both peers used authenticated Relay/TLS and passed 20/20 overlay pings in each direction with 0% loss. After rule removal, both returned to QUIC/UDP following authenticated direct probation and again passed 20/20 each way. Relay handshake failures/timeouts were zero.
+- The baseline was noisy: Guangzhou saw quality-threshold transitions and multiple Relay pairing EOFs before/around the controlled impairment. Treat this as a successful controlled fallback/recovery sample with a pairing-stability caveat, not a clean-baseline acceptance. The Windows VMware guest also does not establish an independent public NAT topology. See the [detailed report](testing/windows-current-main-c87cae1-2026-12.md).
+- Temporary Coordinator state, peers, routes, TUNs, firewall rules, services, tasks, and test files were removed. Because the one-time admin token was not retained, the isolated Coordinator and its store were deleted to invalidate the test memberships and tickets. Windows default route/YunShu state and Guangzhou production Coordinator/Relay/default route remained intact.
+
 ### Domestic Docker NAT underlay direct/fallback/recovery (`1e88ec5`, 2026-12-04)
 
 - A checksum- and Sigstore-verified Linux x86_64 artifact from exact-main CI run [47213917138](https://github.com/ilovn/mini-tunnel/actions/runs/47213917138) was used on Guangzhou and Docker NAT `10.126.126.110`; no endpoint build was performed. Both peers bound to their physical `eth0` addresses while EasyTier remained online. Host route checks and an `eth0` packet capture confirmed UDP peer traffic used the physical underlay. One STUN sample reported differing server-reflexive mappings; this is an observation, not a NAT classification.
