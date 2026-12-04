@@ -892,6 +892,11 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
          mini_tunnel_udp_relay_auth_rejections_total{{reason=\"invalid_proof\"}} {}\n\
          mini_tunnel_udp_relay_auth_rejections_total{{reason=\"stale_challenge\"}} {}\n\
          mini_tunnel_udp_relay_auth_rejections_total{{reason=\"replay_conflict\"}} {}\n\
+         # HELP mini_tunnel_udp_relay_ticket_rejections_total UDP relay ticket rejection details.\n\
+         # TYPE mini_tunnel_udp_relay_ticket_rejections_total counter\n\
+         mini_tunnel_udp_relay_ticket_rejections_total{{reason=\"invalid_payload_or_signature\"}} {}\n\
+         mini_tunnel_udp_relay_ticket_rejections_total{{reason=\"expired\"}} {}\n\
+         mini_tunnel_udp_relay_ticket_rejections_total{{reason=\"excessive_lifetime\"}} {}\n\
          # HELP mini_tunnel_udp_relay_session_rejections_total UDP relay datagrams rejected for unknown sessions or unregistered sources.\n\
          # TYPE mini_tunnel_udp_relay_session_rejections_total counter\n\
          mini_tunnel_udp_relay_session_rejections_total {}\n\
@@ -933,6 +938,9 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
         udp_stats.invalid_proofs_total,
         udp_stats.stale_challenges_total,
         udp_stats.replay_conflicts_total,
+        udp_stats.invalid_ticket_payloads_total,
+        udp_stats.expired_tickets_total,
+        udp_stats.excessive_lifetime_tickets_total,
         udp_stats.session_rejections_total,
         udp_stats.capacity_rejections_total,
     );
@@ -10370,6 +10378,15 @@ mod tests {
                 "mini_tunnel_udp_relay_auth_rejections_total{reason=\"replay_conflict\"} 0"
             )
         );
+        assert!(body.contains(
+            "mini_tunnel_udp_relay_ticket_rejections_total{reason=\"invalid_payload_or_signature\"} 0"
+        ));
+        assert!(
+            body.contains("mini_tunnel_udp_relay_ticket_rejections_total{reason=\"expired\"} 0")
+        );
+        assert!(body.contains(
+            "mini_tunnel_udp_relay_ticket_rejections_total{reason=\"excessive_lifetime\"} 0"
+        ));
         assert!(!body.contains("127.0.0.1"));
         assert!(body.contains("mini_tunnel_udp_relay_session_rejections_total 0"));
         assert!(body.contains("mini_tunnel_udp_relay_capacity_rejections_total 0"));

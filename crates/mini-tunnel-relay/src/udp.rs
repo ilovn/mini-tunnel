@@ -120,6 +120,9 @@ pub struct UdpRelayStats {
     pub malformed_datagrams_total: u64,
     pub authentication_rejections_total: u64,
     pub invalid_tickets_total: u64,
+    pub invalid_ticket_payloads_total: u64,
+    pub expired_tickets_total: u64,
+    pub excessive_lifetime_tickets_total: u64,
     pub invalid_proofs_total: u64,
     pub stale_challenges_total: u64,
     pub replay_conflicts_total: u64,
@@ -144,6 +147,9 @@ struct Inner {
     malformed: AtomicU64,
     authentication_rejected: AtomicU64,
     invalid_tickets: AtomicU64,
+    invalid_ticket_payloads: AtomicU64,
+    expired_tickets: AtomicU64,
+    excessive_lifetime_tickets: AtomicU64,
     invalid_proofs: AtomicU64,
     stale_challenges: AtomicU64,
     replay_conflicts: AtomicU64,
@@ -166,6 +172,8 @@ enum DropReason {
 #[derive(Clone, Copy)]
 enum AuthenticationRejection {
     InvalidTicket,
+    ExpiredTicket,
+    ExcessiveLifetimeTicket,
     InvalidProof,
     StaleChallenge,
     ReplayConflict,
@@ -370,6 +378,9 @@ impl UdpRelayServer {
                 malformed: AtomicU64::new(0),
                 authentication_rejected: AtomicU64::new(0),
                 invalid_tickets: AtomicU64::new(0),
+                invalid_ticket_payloads: AtomicU64::new(0),
+                expired_tickets: AtomicU64::new(0),
+                excessive_lifetime_tickets: AtomicU64::new(0),
                 invalid_proofs: AtomicU64::new(0),
                 stale_challenges: AtomicU64::new(0),
                 replay_conflicts: AtomicU64::new(0),
@@ -402,6 +413,15 @@ impl UdpRelayServer {
                 .authentication_rejected
                 .load(Ordering::Relaxed),
             invalid_tickets_total: self.inner.invalid_tickets.load(Ordering::Relaxed),
+            invalid_ticket_payloads_total: self
+                .inner
+                .invalid_ticket_payloads
+                .load(Ordering::Relaxed),
+            expired_tickets_total: self.inner.expired_tickets.load(Ordering::Relaxed),
+            excessive_lifetime_tickets_total: self
+                .inner
+                .excessive_lifetime_tickets
+                .load(Ordering::Relaxed),
             invalid_proofs_total: self.inner.invalid_proofs.load(Ordering::Relaxed),
             stale_challenges_total: self.inner.stale_challenges.load(Ordering::Relaxed),
             replay_conflicts_total: self.inner.replay_conflicts.load(Ordering::Relaxed),
@@ -611,7 +631,22 @@ impl UdpRelayServer {
                     .authentication_rejected
                     .fetch_add(1, Ordering::Relaxed);
                 let counter = match authentication_reason {
-                    AuthenticationRejection::InvalidTicket => &self.inner.invalid_tickets,
+                    AuthenticationRejection::InvalidTicket => {
+                        self.inner
+                            .invalid_ticket_payloads
+                            .fetch_add(1, Ordering::Relaxed);
+                        &self.inner.invalid_tickets
+                    }
+                    AuthenticationRejection::ExpiredTicket => {
+                        self.inner.expired_tickets.fetch_add(1, Ordering::Relaxed);
+                        &self.inner.invalid_tickets
+                    }
+                    AuthenticationRejection::ExcessiveLifetimeTicket => {
+                        self.inner
+                            .excessive_lifetime_tickets
+                            .fetch_add(1, Ordering::Relaxed);
+                        &self.inner.invalid_tickets
+                    }
                     AuthenticationRejection::InvalidProof => &self.inner.invalid_proofs,
                     AuthenticationRejection::StaleChallenge => &self.inner.stale_challenges,
                     AuthenticationRejection::ReplayConflict => &self.inner.replay_conflicts,
@@ -663,23 +698,22 @@ impl UdpRelayServer {
         };
         let now_ms =
             unix_time_ms().ok_or_else(|| io::Error::other("system clock is before epoch"))?;
-        let claims =
-            verify_relay_ticket(&self.inner.config.ticket_key, ticket, now_ms).or_else(|error| {
-                self.inner
-                    .config
-                    .previous_ticket_key
-                    .as_ref()
-                    .ok_or(error)
-                    .and_then(|key| verify_relay_ticket(key, ticket, now_ms))
-            });
-        let Ok(claims) = claims else {
-            return Ok(self.reject(DropReason::Authentication(
-                AuthenticationRejection::InvalidTicket,
-            )));
+        let claims = match verify_udp_relay_ticket(&self.inner.config, ticket, now_ms) {
+            Ok(claims) => claims,
+            Err(mini_tunnel_protocol::RelayTicketError::Expired) => {
+                return Ok(self.reject(DropReason::Authentication(
+                    AuthenticationRejection::ExpiredTicket,
+                )));
+            }
+            Err(mini_tunnel_protocol::RelayTicketError::Invalid) => {
+                return Ok(self.reject(DropReason::Authentication(
+                    AuthenticationRejection::InvalidTicket,
+                )));
+            }
         };
         if claims.expires_at_ms.saturating_sub(now_ms) > MAX_TICKET_LIFETIME_MS {
             return Ok(self.reject(DropReason::Authentication(
-                AuthenticationRejection::InvalidTicket,
+                AuthenticationRejection::ExcessiveLifetimeTicket,
             )));
         }
         let public_key: [u8; 32] = packet[10 + ticket_length..]
@@ -774,7 +808,12 @@ impl UdpRelayServer {
             unix_time_ms().ok_or_else(|| io::Error::other("system clock is before epoch"))?;
         let claims = match verify_udp_relay_ticket(&self.inner.config, ticket, now_ms) {
             Ok(claims) => claims,
-            Err(_) => {
+            Err(mini_tunnel_protocol::RelayTicketError::Expired) => {
+                return Ok(self.reject(DropReason::Authentication(
+                    AuthenticationRejection::ExpiredTicket,
+                )));
+            }
+            Err(mini_tunnel_protocol::RelayTicketError::Invalid) => {
                 return Ok(self.reject(DropReason::Authentication(
                     AuthenticationRejection::InvalidTicket,
                 )));
@@ -813,6 +852,8 @@ impl UdpRelayServer {
                 AuthenticationRejection::InvalidProof
             } else if state.used_tickets.contains_key(&ticket_id) {
                 AuthenticationRejection::ReplayConflict
+            } else if claims.expires_at_ms <= now_ms {
+                AuthenticationRejection::ExpiredTicket
             } else {
                 AuthenticationRejection::StaleChallenge
             };
@@ -1371,6 +1412,8 @@ mod tests {
         let alice = identity(11);
         let bob = identity(12);
         let valid_ticket = ticket(&key, &alice, &bob, 13, 1_000);
+        let expired_ticket = ticket(&key, &alice, &bob, 14, 1);
+        let excessive_lifetime_ticket = ticket(&key, &alice, &bob, 15, 180_000);
         let mut config = UdpRelayConfig::new(key);
         config.max_pending = 1;
         let relay = UdpRelayServer::new(config);
@@ -1400,13 +1443,23 @@ mod tests {
             tokio::spawn(async move { relay.run(relay_socket).await.expect("relay run") })
         };
         let client = UdpSocket::bind("127.0.0.1:0").await.expect("client socket");
+        tokio::time::sleep(Duration::from_millis(5)).await;
         let hello =
             udp_relay_hello(&valid_ticket, &alice.verifying_key().to_bytes()).expect("valid hello");
+        let expired_hello = udp_relay_hello(&expired_ticket, &alice.verifying_key().to_bytes())
+            .expect("expired hello");
+        let excessive_lifetime_hello = udp_relay_hello(
+            &excessive_lifetime_ticket,
+            &alice.verifying_key().to_bytes(),
+        )
+        .expect("excessive-lifetime hello");
         let unknown_session = mini_tunnel_protocol::encode_udp_relay_datagram(&[99; 16], b"x")
             .expect("valid relay data frame");
         for packet in [
             b"malformed".to_vec(),
             udp_relay_hello("not-a-valid-ticket", &[5; 32]).expect("invalid-ticket hello"),
+            expired_hello,
+            excessive_lifetime_hello,
             unknown_session,
             hello,
         ] {
@@ -1416,17 +1469,20 @@ mod tests {
                 .expect("send rejected packet");
         }
         timeout(Duration::from_secs(1), async {
-            while relay.stats().await.dropped_datagrams_total < 4 {
+            while relay.stats().await.dropped_datagrams_total < 6 {
                 tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
         .expect("drop counter timeout");
         let stats = relay.stats().await;
-        assert_eq!(stats.dropped_datagrams_total, 4);
+        assert_eq!(stats.dropped_datagrams_total, 6);
         assert_eq!(stats.malformed_datagrams_total, 1);
-        assert_eq!(stats.authentication_rejections_total, 1);
-        assert_eq!(stats.invalid_tickets_total, 1);
+        assert_eq!(stats.authentication_rejections_total, 3);
+        assert_eq!(stats.invalid_tickets_total, 3);
+        assert_eq!(stats.invalid_ticket_payloads_total, 1);
+        assert_eq!(stats.expired_tickets_total, 1);
+        assert_eq!(stats.excessive_lifetime_tickets_total, 1);
         assert_eq!(stats.invalid_proofs_total, 0);
         assert_eq!(stats.stale_challenges_total, 0);
         assert_eq!(stats.replay_conflicts_total, 0);
