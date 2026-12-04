@@ -119,6 +119,10 @@ pub struct UdpRelayStats {
     pub auth_rate_limited_total: u64,
     pub malformed_datagrams_total: u64,
     pub authentication_rejections_total: u64,
+    pub invalid_tickets_total: u64,
+    pub invalid_proofs_total: u64,
+    pub stale_challenges_total: u64,
+    pub replay_conflicts_total: u64,
     pub session_rejections_total: u64,
     pub capacity_rejections_total: u64,
     pub send_errors_total: u64,
@@ -139,6 +143,10 @@ struct Inner {
     auth_rate_limited: AtomicU64,
     malformed: AtomicU64,
     authentication_rejected: AtomicU64,
+    invalid_tickets: AtomicU64,
+    invalid_proofs: AtomicU64,
+    stale_challenges: AtomicU64,
+    replay_conflicts: AtomicU64,
     session_rejected: AtomicU64,
     capacity_rejected: AtomicU64,
     send_errors: AtomicU64,
@@ -150,9 +158,17 @@ struct Inner {
 #[derive(Clone, Copy)]
 enum DropReason {
     Malformed,
-    Authentication,
+    Authentication(AuthenticationRejection),
     Session,
     Capacity,
+}
+
+#[derive(Clone, Copy)]
+enum AuthenticationRejection {
+    InvalidTicket,
+    InvalidProof,
+    StaleChallenge,
+    ReplayConflict,
 }
 
 #[derive(Default)]
@@ -281,7 +297,9 @@ fn accepted_proof_retry(
         return AcceptedProofRetry::NotAccepted;
     };
     if existing.packet.as_slice() != packet {
-        return AcceptedProofRetry::Rejected(DropReason::Authentication);
+        return AcceptedProofRetry::Rejected(DropReason::Authentication(
+            AuthenticationRejection::ReplayConflict,
+        ));
     }
     let source_index = if claims.source_device_id < claims.target_device_id {
         0
@@ -351,6 +369,10 @@ impl UdpRelayServer {
                 auth_rate_limited: AtomicU64::new(0),
                 malformed: AtomicU64::new(0),
                 authentication_rejected: AtomicU64::new(0),
+                invalid_tickets: AtomicU64::new(0),
+                invalid_proofs: AtomicU64::new(0),
+                stale_challenges: AtomicU64::new(0),
+                replay_conflicts: AtomicU64::new(0),
                 session_rejected: AtomicU64::new(0),
                 capacity_rejected: AtomicU64::new(0),
                 send_errors: AtomicU64::new(0),
@@ -379,6 +401,10 @@ impl UdpRelayServer {
                 .inner
                 .authentication_rejected
                 .load(Ordering::Relaxed),
+            invalid_tickets_total: self.inner.invalid_tickets.load(Ordering::Relaxed),
+            invalid_proofs_total: self.inner.invalid_proofs.load(Ordering::Relaxed),
+            stale_challenges_total: self.inner.stale_challenges.load(Ordering::Relaxed),
+            replay_conflicts_total: self.inner.replay_conflicts.load(Ordering::Relaxed),
             session_rejections_total: self.inner.session_rejected.load(Ordering::Relaxed),
             capacity_rejections_total: self.inner.capacity_rejected.load(Ordering::Relaxed),
             send_errors_total: self.inner.send_errors.load(Ordering::Relaxed),
@@ -580,7 +606,19 @@ impl UdpRelayServer {
     fn reject(&self, reason: DropReason) -> bool {
         let counter = match reason {
             DropReason::Malformed => &self.inner.malformed,
-            DropReason::Authentication => &self.inner.authentication_rejected,
+            DropReason::Authentication(authentication_reason) => {
+                self.inner
+                    .authentication_rejected
+                    .fetch_add(1, Ordering::Relaxed);
+                let counter = match authentication_reason {
+                    AuthenticationRejection::InvalidTicket => &self.inner.invalid_tickets,
+                    AuthenticationRejection::InvalidProof => &self.inner.invalid_proofs,
+                    AuthenticationRejection::StaleChallenge => &self.inner.stale_challenges,
+                    AuthenticationRejection::ReplayConflict => &self.inner.replay_conflicts,
+                };
+                counter.fetch_add(1, Ordering::Relaxed);
+                return false;
+            }
             DropReason::Session => &self.inner.session_rejected,
             DropReason::Capacity => &self.inner.capacity_rejected,
         };
@@ -635,22 +673,30 @@ impl UdpRelayServer {
                     .and_then(|key| verify_relay_ticket(key, ticket, now_ms))
             });
         let Ok(claims) = claims else {
-            return Ok(self.reject(DropReason::Authentication));
+            return Ok(self.reject(DropReason::Authentication(
+                AuthenticationRejection::InvalidTicket,
+            )));
         };
         if claims.expires_at_ms.saturating_sub(now_ms) > MAX_TICKET_LIFETIME_MS {
-            return Ok(self.reject(DropReason::Authentication));
+            return Ok(self.reject(DropReason::Authentication(
+                AuthenticationRejection::InvalidTicket,
+            )));
         }
         let public_key: [u8; 32] = packet[10 + ticket_length..]
             .try_into()
             .map_err(|_| io::Error::other("invalid public key length"))?;
         if mini_tunnel_protocol::device_id_from_public_key(&public_key) != claims.source_device_id {
-            return Ok(self.reject(DropReason::Authentication));
+            return Ok(self.reject(DropReason::Authentication(
+                AuthenticationRejection::InvalidProof,
+            )));
         }
         let mut state = self.inner.state.lock().await;
         let now = tokio::time::Instant::now();
         prune_expired_state(&mut state, now, now_ms);
         if state.used_tickets.contains_key(&claims.ticket_id) {
-            return Ok(self.reject(DropReason::Authentication));
+            return Ok(self.reject(DropReason::Authentication(
+                AuthenticationRejection::ReplayConflict,
+            )));
         }
         if let Some(pending) = state.pending.get(&source)
             && pending.claims == claims
@@ -728,7 +774,11 @@ impl UdpRelayServer {
             unix_time_ms().ok_or_else(|| io::Error::other("system clock is before epoch"))?;
         let claims = match verify_udp_relay_ticket(&self.inner.config, ticket, now_ms) {
             Ok(claims) => claims,
-            Err(_) => return Ok(self.reject(DropReason::Authentication)),
+            Err(_) => {
+                return Ok(self.reject(DropReason::Authentication(
+                    AuthenticationRejection::InvalidTicket,
+                )));
+            }
         };
         let ticket_id = claims.ticket_id;
         let public_key: [u8; 32] = packet[10 + ticket_length..10 + ticket_length + 32]
@@ -750,14 +800,23 @@ impl UdpRelayServer {
             AcceptedProofRetry::Rejected(reason) => return Ok(self.reject(reason)),
         }
         let Some(pending) = state.pending.get(&source).cloned() else {
-            return Ok(self.reject(DropReason::Authentication));
+            return Ok(self.reject(DropReason::Authentication(
+                AuthenticationRejection::StaleChallenge,
+            )));
         };
         if pending.expires_at <= tokio::time::Instant::now()
             || public_key != pending.public_key
             || state.used_tickets.contains_key(&ticket_id)
             || claims != pending.claims
         {
-            return Ok(self.reject(DropReason::Authentication));
+            let reason = if public_key != pending.public_key {
+                AuthenticationRejection::InvalidProof
+            } else if state.used_tickets.contains_key(&ticket_id) {
+                AuthenticationRejection::ReplayConflict
+            } else {
+                AuthenticationRejection::StaleChallenge
+            };
+            return Ok(self.reject(DropReason::Authentication(reason)));
         }
         drop(state);
         let proof_ticket = ticket.to_owned();
@@ -768,7 +827,9 @@ impl UdpRelayServer {
         .await
         .map_err(io::Error::other)?;
         if !signature_valid {
-            return Ok(self.reject(DropReason::Authentication));
+            return Ok(self.reject(DropReason::Authentication(
+                AuthenticationRejection::InvalidProof,
+            )));
         }
 
         let now_ms =
@@ -794,7 +855,14 @@ impl UdpRelayServer {
             || claims.expires_at_ms <= now_ms
             || state.used_tickets.contains_key(&ticket_id)
         {
-            return Ok(self.reject(DropReason::Authentication));
+            let reason = if claims.expires_at_ms <= now_ms {
+                AuthenticationRejection::InvalidTicket
+            } else if state.used_tickets.contains_key(&ticket_id) {
+                AuthenticationRejection::ReplayConflict
+            } else {
+                AuthenticationRejection::StaleChallenge
+            };
+            return Ok(self.reject(DropReason::Authentication(reason)));
         }
         if state.used_tickets.len() >= MAX_USED_TICKETS {
             return Ok(self.reject(DropReason::Capacity));
@@ -815,7 +883,9 @@ impl UdpRelayServer {
             .get(&session_id)
             .is_some_and(|session| session.endpoints[target_index].is_some())
         {
-            return Ok(self.reject(DropReason::Authentication));
+            return Ok(self.reject(DropReason::Authentication(
+                AuthenticationRejection::ReplayConflict,
+            )));
         }
         state.pending.remove(&source);
         if !state.sessions.contains_key(&session_id) {
@@ -1356,6 +1426,17 @@ mod tests {
         assert_eq!(stats.dropped_datagrams_total, 4);
         assert_eq!(stats.malformed_datagrams_total, 1);
         assert_eq!(stats.authentication_rejections_total, 1);
+        assert_eq!(stats.invalid_tickets_total, 1);
+        assert_eq!(stats.invalid_proofs_total, 0);
+        assert_eq!(stats.stale_challenges_total, 0);
+        assert_eq!(stats.replay_conflicts_total, 0);
+        assert_eq!(
+            stats.authentication_rejections_total,
+            stats.invalid_tickets_total
+                + stats.invalid_proofs_total
+                + stats.stale_challenges_total
+                + stats.replay_conflicts_total
+        );
         assert_eq!(stats.session_rejections_total, 1);
         assert_eq!(stats.capacity_rejections_total, 1);
         assert_eq!(stats.auth_rate_limited_total, 0);
@@ -1371,6 +1452,43 @@ mod tests {
         );
         relay.shutdown();
         server.await.expect("relay task");
+    }
+
+    #[tokio::test]
+    async fn used_udp_ticket_is_classified_as_replay_conflict() {
+        let key = [34; 32];
+        let alice = identity(21);
+        let bob = identity(22);
+        let relay = UdpRelayServer::new(UdpRelayConfig::new(key));
+        let relay_socket = UdpSocket::bind("127.0.0.1:0").await.expect("relay socket");
+        let client = UdpSocket::bind("127.0.0.1:0").await.expect("client socket");
+        let source = client.local_addr().expect("client address");
+        let replay_ticket = ticket(&key, &alice, &bob, 23, 60_000);
+        let now_ms = unix_time_ms().expect("current time");
+        let claims = verify_udp_relay_ticket(&relay.inner.config, &replay_ticket, now_ms)
+            .expect("valid ticket");
+        relay
+            .inner
+            .state
+            .lock()
+            .await
+            .used_tickets
+            .insert(claims.ticket_id, claims.expires_at_ms);
+        let hello = udp_relay_hello(&replay_ticket, &alice.verifying_key().to_bytes())
+            .expect("replay hello");
+
+        assert!(
+            !relay
+                .handle_hello(&relay_socket, source, &hello)
+                .await
+                .expect("handle replay hello")
+        );
+        let stats = relay.stats().await;
+        assert_eq!(stats.authentication_rejections_total, 1);
+        assert_eq!(stats.replay_conflicts_total, 1);
+        assert_eq!(stats.invalid_tickets_total, 0);
+        assert_eq!(stats.invalid_proofs_total, 0);
+        assert_eq!(stats.stale_challenges_total, 0);
     }
 
     #[test]
@@ -1613,6 +1731,9 @@ mod tests {
         })
         .await
         .expect("invalid proof rejection timeout");
+        let rejected_stats = relay.stats().await;
+        assert_eq!(rejected_stats.invalid_proofs_total, 1);
+        assert_eq!(rejected_stats.authentication_rejections_total, 1);
         assert_eq!(relay.stats().await.pending_authentications, 1);
 
         let valid_proof = udp_relay_proof(&alice_ticket, &challenge, &alice).expect("valid proof");
@@ -1820,6 +1941,7 @@ mod tests {
         assert_eq!(stats.active_sessions, 0);
         assert_eq!(stats.pending_authentications, 1);
         assert_eq!(stats.authentication_rejections_total, 1);
+        assert_eq!(stats.stale_challenges_total, 1);
 
         let replacement_proof =
             udp_relay_proof(&replacement_ticket, &replacement_challenge, &alice)
@@ -1834,6 +1956,7 @@ mod tests {
         assert_eq!(stats.active_sessions, 1);
         assert_eq!(stats.pending_authentications, 0);
         assert_eq!(stats.authentication_rejections_total, 1);
+        assert_eq!(stats.stale_challenges_total, 1);
     }
 
     #[tokio::test]

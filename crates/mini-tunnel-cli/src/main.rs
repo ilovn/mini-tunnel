@@ -886,6 +886,12 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
          # HELP mini_tunnel_udp_relay_authentication_rejections_total UDP relay authentication and authorization rejections, excluding rate limits.\n\
          # TYPE mini_tunnel_udp_relay_authentication_rejections_total counter\n\
          mini_tunnel_udp_relay_authentication_rejections_total {}\n\
+         # HELP mini_tunnel_udp_relay_auth_rejections_total UDP relay authentication rejections by bounded reason.\n\
+         # TYPE mini_tunnel_udp_relay_auth_rejections_total counter\n\
+         mini_tunnel_udp_relay_auth_rejections_total{{reason=\"invalid_ticket\"}} {}\n\
+         mini_tunnel_udp_relay_auth_rejections_total{{reason=\"invalid_proof\"}} {}\n\
+         mini_tunnel_udp_relay_auth_rejections_total{{reason=\"stale_challenge\"}} {}\n\
+         mini_tunnel_udp_relay_auth_rejections_total{{reason=\"replay_conflict\"}} {}\n\
          # HELP mini_tunnel_udp_relay_session_rejections_total UDP relay datagrams rejected for unknown sessions or unregistered sources.\n\
          # TYPE mini_tunnel_udp_relay_session_rejections_total counter\n\
          mini_tunnel_udp_relay_session_rejections_total {}\n\
@@ -923,6 +929,10 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
         udp_stats.send_errors_total,
         udp_stats.malformed_datagrams_total,
         udp_stats.authentication_rejections_total,
+        udp_stats.invalid_tickets_total,
+        udp_stats.invalid_proofs_total,
+        udp_stats.stale_challenges_total,
+        udp_stats.replay_conflicts_total,
         udp_stats.session_rejections_total,
         udp_stats.capacity_rejections_total,
     );
@@ -10340,6 +10350,27 @@ mod tests {
         assert!(body.contains("mini_tunnel_udp_relay_send_errors_total 0"));
         assert!(body.contains("mini_tunnel_udp_relay_malformed_datagrams_total 1"));
         assert!(body.contains("mini_tunnel_udp_relay_authentication_rejections_total 0"));
+        assert!(
+            body.contains(
+                "mini_tunnel_udp_relay_auth_rejections_total{reason=\"invalid_ticket\"} 0"
+            )
+        );
+        assert!(
+            body.contains(
+                "mini_tunnel_udp_relay_auth_rejections_total{reason=\"invalid_proof\"} 0"
+            )
+        );
+        assert!(
+            body.contains(
+                "mini_tunnel_udp_relay_auth_rejections_total{reason=\"stale_challenge\"} 0"
+            )
+        );
+        assert!(
+            body.contains(
+                "mini_tunnel_udp_relay_auth_rejections_total{reason=\"replay_conflict\"} 0"
+            )
+        );
+        assert!(!body.contains("127.0.0.1"));
         assert!(body.contains("mini_tunnel_udp_relay_session_rejections_total 0"));
         assert!(body.contains("mini_tunnel_udp_relay_capacity_rejections_total 0"));
         udp_relay.shutdown();
