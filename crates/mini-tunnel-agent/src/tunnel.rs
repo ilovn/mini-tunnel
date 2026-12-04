@@ -386,7 +386,10 @@ fn common_probe_rendezvous_interval(hints: impl Iterator<Item = Option<Duration>
         .flatten()
         .map(|hint| hint.clamp(Duration::from_millis(1), DIRECT_PROBE_RENDEZVOUS_INTERVAL))
         .min()
-        .unwrap_or(DIRECT_PROBE_RENDEZVOUS_INTERVAL)
+        // Dynamic meshes can start with no peers and receive their first peer later.
+        // Use the normal recovery cadence in that case instead of the upper bound,
+        // otherwise the added peer inherits a 60-second schedule it never requested.
+        .unwrap_or(DEFAULT_DIRECT_RECOVERY_PROBE_INTERVAL)
 }
 
 #[derive(Default)]
@@ -3669,6 +3672,19 @@ mod tests {
         assert_eq!(
             common_probe_rendezvous_interval([Some(Duration::ZERO)].into_iter()),
             Duration::from_millis(1)
+        );
+    }
+
+    #[test]
+    fn empty_dynamic_mesh_uses_default_recovery_probe_cadence() {
+        assert_eq!(
+            mesh_probe_rendezvous_interval(&[]),
+            DEFAULT_DIRECT_RECOVERY_PROBE_INTERVAL,
+            "a peer added after an empty dynamic mesh starts must not inherit the 60-second ceiling"
+        );
+        assert_eq!(
+            common_probe_rendezvous_interval(std::iter::empty()),
+            DEFAULT_DIRECT_RECOVERY_PROBE_INTERVAL
         );
     }
 
