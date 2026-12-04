@@ -1624,7 +1624,7 @@ mod tests {
     #[tokio::test]
     async fn cancellation_while_waiting_for_device_quota_refunds_prior_network_reservation() {
         let network_rate = NonZeroU64::new(1_000).expect("nonzero network rate");
-        let device_rate = NonZeroU64::new(100).expect("nonzero device rate");
+        let device_rate = NonZeroU64::new(1).expect("nonzero device rate");
         let registry = Arc::new(SharedBandwidthRegistry::new(
             Some(network_rate),
             Some(device_rate),
@@ -1643,18 +1643,18 @@ mod tests {
 
         let mut network_use = network.acquire(1_000).await;
         network_use.committed_bytes = 1_000;
-        let mut device_use = device_a.acquire(100).await;
-        device_use.committed_bytes = 100;
+        let mut device_use = device_a.acquire(1).await;
+        device_use.committed_bytes = 1;
 
         let waiting_lease = lease;
         let waiting = tokio::spawn(async move {
             waiting_lease
-                .acquire(&a_to_b.source_device_id, &a_to_b.target_device_id, 100)
+                .acquire(&a_to_b.source_device_id, &a_to_b.target_device_id, 2_000)
                 .await
         });
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if network.bucket.lock().await.tokens <= -100 {
+                if network.bucket.lock().await.tokens <= -1_000 {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -1665,7 +1665,7 @@ mod tests {
 
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
-                if device_a.bucket.lock().await.tokens < 0 {
+                if device_a.bucket.lock().await.tokens < -1 {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -1676,8 +1676,8 @@ mod tests {
 
         waiting.abort();
         assert!(matches!(waiting.await, Err(error) if error.is_cancelled()));
-        assert_eq!(network.pending_refund_bytes.load(Ordering::Acquire), 100);
-        assert_eq!(device_a.pending_refund_bytes.load(Ordering::Acquire), 100);
+        assert_eq!(network.pending_refund_bytes.load(Ordering::Acquire), 2_000);
+        assert_eq!(device_a.pending_refund_bytes.load(Ordering::Acquire), 2_000);
     }
 
     #[test]
