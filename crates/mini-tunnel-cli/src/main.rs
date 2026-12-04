@@ -5614,6 +5614,11 @@ async fn run_peer_mesh(
                 }
             } => match update {
                 Some(mini_tunnel_agent::tunnel::MeshPeerUpdate::Add(peer)) => {
+                    let mut peer = peer;
+                    peer.ipv6_address = mesh_peer_update_ipv6_address(
+                        ipv6_enabled,
+                        peer.ipv6_address,
+                    );
                     let address = peer.address;
                     let peer_ipv6 = peer.ipv6_address;
                     if routes.contains_key(&address)
@@ -5704,6 +5709,13 @@ fn mesh_peer_ipv6_address(
     peer_ipv6: std::net::Ipv6Addr,
 ) -> Option<std::net::Ipv6Addr> {
     local_ipv6_enabled.then_some(peer_ipv6)
+}
+
+fn mesh_peer_update_ipv6_address(
+    local_ipv6_enabled: bool,
+    peer_ipv6: Option<std::net::Ipv6Addr>,
+) -> Option<std::net::Ipv6Addr> {
+    peer_ipv6.and_then(|address| mesh_peer_ipv6_address(local_ipv6_enabled, address))
 }
 
 fn mesh_address_family_label(ipv6_enabled: bool) -> &'static str {
@@ -7429,6 +7441,15 @@ mod tests {
         assert_eq!(mesh_peer_ipv6_address(true, peer_ipv6), Some(peer_ipv6));
         assert_eq!(mesh_address_family_label(false), "IPv4 only");
         assert_eq!(mesh_peer_ipv6_address(false, peer_ipv6), None);
+        assert_eq!(
+            mesh_peer_update_ipv6_address(false, Some(peer_ipv6)),
+            None,
+            "dynamic peers must not install IPv6 routes through an IPv4-only TUN"
+        );
+        assert_eq!(
+            mesh_peer_update_ipv6_address(true, Some(peer_ipv6)),
+            Some(peer_ipv6)
+        );
     }
 
     #[test]
