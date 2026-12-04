@@ -1,10 +1,10 @@
-# Windows Relay pairing deadline field verification (2026-12-05)
+# Windows current-code Relay fallback and UDP recovery (2026-12-05)
 
 **Code under test:** [`f8d5dd5`](https://github.com/ilovn/mini-tunnel/commit/f8d5dd548aedd4f0ec97bc80428e36b0f7df03d3)
 
 **Artifact source:** `bd8014b79934add8787096360e994bd0b7c55196` (documentation-only commits after the tested code)
 
-**Result:** Windows current-build UDP → TCP Relay → UDP recovery passed on the supplied Windows VM and Guangzhou VPS.
+**Result:** Current-build Windows UDP → TCP Relay → UDP recovery passed on the supplied Windows VM and Guangzhou VPS.
 
 ## Artifact and test setup
 
@@ -27,4 +27,4 @@ The pairing/handshake failure counter remained zero. At final observation, the t
 
 - The Windows peer, test Wintun address/route, firewall rules, scheduled tasks, and test files were removed. No test process, route, firewall rule, or task remained. The default gateway stayed `Ethernet0` → `192.168.196.2`, and YunShu stayed `Running` / not stoppable.
 - Guangzhou's temporary peer, Coordinator, Relay, route, timer, and files were removed. The temporary ports and route were absent. Production Coordinator `9998` and Relay `42001`–`42003` remained active and unchanged.
-- This validates the current Windows binary's data plane, TCP Relay fallback under an executable-scoped UDP block, and authenticated UDP recovery on this VM's existing shared overlay path. It does not establish independent public-NAT interoperability, QoS loss thresholds, or behavior across other providers and VPN states.
+- This validates the current Windows binary's data plane, TCP Relay fallback under an executable-scoped UDP block, and authenticated UDP recovery on this VM's existing shared overlay path. The field run did not deliberately leave a valid Relay ticket unpaired, so it does not independently measure the four-second client pairing deadline; that behavior is covered by the real-Relay integration regression and Windows CI. This run also does not establish independent public-NAT interoperability, QoS loss thresholds, or behavior across other providers and VPN states.
