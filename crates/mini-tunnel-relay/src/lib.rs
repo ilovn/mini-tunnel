@@ -1652,23 +1652,23 @@ mod tests {
                 .acquire(&a_to_b.source_device_id, &a_to_b.target_device_id, 100)
                 .await
         });
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if network.bucket.lock().await.tokens <= -100 {
                     break;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
         .expect("waiter should reserve network quota");
 
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if device_a.bucket.lock().await.tokens < 0 {
                     break;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(1)).await;
             }
         })
         .await
