@@ -2,6 +2,13 @@
 
 Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy verifies packet rewriting and session behavior, but it does not establish interoperability across public NATs. The VPS, domestic NAT, Windows, and cross-border runs below are individual topology samples; they do not complete the broader NAT/QoS matrix.
 
+### Exact-head Windows VMware NAT ICE nomination and Relay recovery (`299b609`, 2026-12-05)
+
+- Windows x64 and Linux x86_64 artifacts from exact-head Release staging run [47423730487](https://github.com/ilovn/mini-tunnel/actions/runs/47423730487) passed checksum and Sigstore provenance verification; the full current-head CI run [47421251776](https://github.com/ilovn/mini-tunnel/actions/runs/47421251776) passed. Neither endpoint built from source.
+- Windows had no YunShu network adapter and retained its Ethernet default route; the YunShu service remained Running/Automatic. ICE nominated a direct pair and authenticated direct `QUIC/UDP` health validation initially passed, but missed probes triggered automatic fallback to `Relay/TLS`.
+- TLS Relay probes passed 5/5 Windows→Guangzhou and 10/10 Guangzhou→Windows. UDP Relay health probation then succeeded; on `Relay/QUIC/UDP`, probes passed 10/10 in both directions with 0% loss. Later UDP health misses and a bounded direct recovery timeout mean this run does not establish long-term direct stability.
+- See the [detailed report](testing/windows-ice-yunshu-underlay-current-main-2026-12.md). This confirms direct ICE nomination and fallback/recovery on one Windows VMware NAT ↔ Guangzhou topology; the direct interval was too short for a manual overlay ping sample, and the broader public NAT/QoS matrix remains incomplete.
+
 ### Exact-head Windows VMware NAT ↔ Docker NAT UDP QoS fallback and recovery (`8a5486a`, 2026-12-05)
 
 - Exact-head Windows x64 and Linux x86_64 artifacts from [Release staging run 47383329565](https://github.com/ilovn/mini-tunnel/actions/runs/47383329565) passed checksum and GitHub artifact provenance verification; neither endpoint built from source.
