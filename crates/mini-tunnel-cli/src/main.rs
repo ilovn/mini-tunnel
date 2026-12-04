@@ -4287,8 +4287,17 @@ fn build_mesh_peer_connectors(
                         has_ice_consent = connection.channel.has_ice_consent_monitor(),
                         "direct recovery outbound candidate channel established"
                     );
-                    validate_udp_probe(connection.channel, require_ice_consent, &peer.device_id)
-                        .await
+                    validate_recovery_candidate_with_configured_udp_relay(
+                        connection.channel,
+                        require_ice_consent,
+                        try_udp_relay,
+                        relay_endpoints,
+                        coordinator_url,
+                        network_id,
+                        identity,
+                        peer,
+                    )
+                    .await
                 })
             },
         )
@@ -4408,7 +4417,17 @@ fn build_mesh_peer_connectors(
                     .await;
                     match dial_result {
                         Ok(channel) => {
-                            validate_udp_probe(channel, require_ice_consent, &peer.device_id).await
+                            validate_recovery_candidate_with_configured_udp_relay(
+                                channel,
+                                require_ice_consent,
+                                use_udp_relay,
+                                relay_endpoints,
+                                coordinator_url,
+                                network_id,
+                                identity,
+                                peer,
+                            )
+                            .await
                         }
                         Err(error) => Err(error),
                     }
@@ -4871,6 +4890,75 @@ async fn validate_udp_probe(
     )
     .await?;
     Ok(channel)
+}
+
+async fn validate_recovery_candidate_with_udp_relay_fallback<
+    T,
+    Validate,
+    ValidateFuture,
+    ConnectUdpRelay,
+    ConnectUdpRelayFuture,
+>(
+    candidate: T,
+    direct_candidate: bool,
+    udp_relay_available: bool,
+    validate: Validate,
+    connect_udp_relay: ConnectUdpRelay,
+) -> Result<T, mini_tunnel_agent::IdentityError>
+where
+    Validate: Fn(T) -> ValidateFuture,
+    ValidateFuture: std::future::Future<Output = Result<T, mini_tunnel_agent::IdentityError>>,
+    ConnectUdpRelay: FnOnce() -> ConnectUdpRelayFuture,
+    ConnectUdpRelayFuture:
+        std::future::Future<Output = Result<T, mini_tunnel_agent::IdentityError>>,
+{
+    match validate(candidate).await {
+        Ok(candidate) => Ok(candidate),
+        Err(error) if direct_candidate && udp_relay_available && error.is_transport_failure() => {
+            tracing::debug!(
+                %error,
+                "direct recovery candidate failed validation; trying authenticated UDP Relay"
+            );
+            let relay_candidate = connect_udp_relay().await?;
+            validate(relay_candidate).await
+        }
+        Err(error) => Err(error),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn validate_recovery_candidate_with_configured_udp_relay(
+    candidate: mini_tunnel_agent::PeerChannel,
+    require_ice_consent: bool,
+    try_udp_relay: bool,
+    relay_endpoints: RelayEndpoints,
+    coordinator_url: String,
+    network_id: String,
+    identity: std::sync::Arc<mini_tunnel_agent::Identity>,
+    peer: PeerInfo,
+) -> Result<mini_tunnel_agent::PeerChannel, mini_tunnel_agent::IdentityError> {
+    let direct_candidate = candidate.transport_name() == "QUIC/UDP";
+    let udp_relay_available = try_udp_relay && relay_endpoints.udp.is_some();
+    let relay = relay_endpoints.udp;
+    let peer_id = peer.device_id.clone();
+    validate_recovery_candidate_with_udp_relay_fallback(
+        candidate,
+        direct_candidate,
+        udp_relay_available,
+        move |candidate| {
+            let peer_id = peer_id.clone();
+            async move { validate_udp_probe(candidate, require_ice_consent, &peer_id).await }
+        },
+        move || async move {
+            let Some(relay) = relay else {
+                return Err(mini_tunnel_agent::IdentityError::Transport(
+                    "UDP Relay is not configured".to_owned(),
+                ));
+            };
+            connect_peer_via_udp_relay(relay, &coordinator_url, &network_id, &identity, &peer).await
+        },
+    )
+    .await
 }
 
 async fn validate_initial_ice_udp_probe(
@@ -7245,6 +7333,170 @@ mod tests {
     fn recovery_ice_probe_defers_to_full_path_probation() {
         assert!(IceProbeValidation::InitialConnection.needs_initial_probation());
         assert!(!IceProbeValidation::Recovery.needs_initial_probation());
+    }
+
+    #[tokio::test]
+    async fn direct_recovery_validation_failure_retries_and_validates_udp_relay() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let validation_attempts = std::sync::Arc::new(AtomicUsize::new(0));
+        let relay_attempts = std::sync::Arc::new(AtomicUsize::new(0));
+        let validation_counter = std::sync::Arc::clone(&validation_attempts);
+        let relay_counter = std::sync::Arc::clone(&relay_attempts);
+        let candidate = validate_recovery_candidate_with_udp_relay_fallback(
+            "direct",
+            true,
+            true,
+            move |candidate| {
+                let attempts = std::sync::Arc::clone(&validation_counter);
+                async move {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    if candidate == "direct" {
+                        Err(mini_tunnel_agent::IdentityError::Transport(
+                            "direct candidate probation failed".to_owned(),
+                        ))
+                    } else {
+                        Ok(candidate)
+                    }
+                }
+            },
+            move || {
+                let attempts = std::sync::Arc::clone(&relay_counter);
+                async move {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    Ok("udp-relay")
+                }
+            },
+        )
+        .await
+        .expect("a healthy UDP Relay candidate should replace a failed direct candidate");
+
+        assert_eq!(candidate, "udp-relay");
+        assert_eq!(validation_attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(relay_attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn direct_recovery_validation_does_not_try_unconfigured_udp_relay() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let relay_attempts = std::sync::Arc::new(AtomicUsize::new(0));
+        let relay_counter = std::sync::Arc::clone(&relay_attempts);
+        let result = validate_recovery_candidate_with_udp_relay_fallback(
+            "direct",
+            true,
+            false,
+            |_| async { Err(mini_tunnel_agent::IdentityError::CandidateProbeTimeout) },
+            move || {
+                let attempts = std::sync::Arc::clone(&relay_counter);
+                async move {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    Ok("unexpected-relay")
+                }
+            },
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(mini_tunnel_agent::IdentityError::CandidateProbeTimeout)
+        ));
+        assert_eq!(relay_attempts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn healthy_direct_recovery_candidate_does_not_connect_udp_relay() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let relay_attempts = std::sync::Arc::new(AtomicUsize::new(0));
+        let relay_counter = std::sync::Arc::clone(&relay_attempts);
+        let candidate = validate_recovery_candidate_with_udp_relay_fallback(
+            "direct",
+            true,
+            true,
+            |candidate| async move { Ok(candidate) },
+            move || {
+                let attempts = std::sync::Arc::clone(&relay_counter);
+                async move {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    Ok("unexpected-relay")
+                }
+            },
+        )
+        .await
+        .expect("a healthy direct path should remain selected");
+
+        assert_eq!(candidate, "direct");
+        assert_eq!(relay_attempts.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn direct_recovery_validation_fails_closed_for_identity_and_frame_errors() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        for unauthorized in [true, false] {
+            let relay_attempts = std::sync::Arc::new(AtomicUsize::new(0));
+            let relay_counter = std::sync::Arc::clone(&relay_attempts);
+            let result = validate_recovery_candidate_with_udp_relay_fallback(
+                "direct",
+                true,
+                true,
+                move |_| async move {
+                    if unauthorized {
+                        Err(mini_tunnel_agent::IdentityError::UnauthorizedPeer)
+                    } else {
+                        Err(mini_tunnel_agent::IdentityError::InvalidFrame)
+                    }
+                },
+                move || {
+                    let attempts = std::sync::Arc::clone(&relay_counter);
+                    async move {
+                        attempts.fetch_add(1, Ordering::SeqCst);
+                        Ok("unexpected-relay")
+                    }
+                },
+            )
+            .await;
+
+            assert!(matches!(
+                result,
+                Err(mini_tunnel_agent::IdentityError::UnauthorizedPeer)
+                    | Err(mini_tunnel_agent::IdentityError::InvalidFrame)
+            ));
+            assert_eq!(relay_attempts.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_relay_candidate_validation_failure_does_not_redial_the_relay() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let relay_attempts = std::sync::Arc::new(AtomicUsize::new(0));
+        let relay_counter = std::sync::Arc::clone(&relay_attempts);
+        let result = validate_recovery_candidate_with_udp_relay_fallback(
+            "udp-relay",
+            false,
+            true,
+            |_| async {
+                Err(mini_tunnel_agent::IdentityError::Transport(
+                    "UDP Relay probation failed".to_owned(),
+                ))
+            },
+            move || {
+                let attempts = std::sync::Arc::clone(&relay_counter);
+                async move {
+                    attempts.fetch_add(1, Ordering::SeqCst);
+                    Ok("unexpected-second-relay")
+                }
+            },
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(mini_tunnel_agent::IdentityError::Transport(_))
+        ));
+        assert_eq!(relay_attempts.load(Ordering::SeqCst), 0);
     }
 
     #[test]

@@ -2,6 +2,13 @@
 
 Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy verifies packet rewriting and session behavior, but it does not establish interoperability across public NATs. The VPS, domestic NAT, Windows, and cross-border runs below are individual topology samples; they do not complete the broader NAT/QoS matrix.
 
+### Windows ↔ Guangzhou UDP Relay impairment and recovery follow-up (`c2f77d5`, 2026-12-04)
+
+- Exact-main prebuilt Windows x64 and Linux x86_64 artifacts from Release staging run [47351943156](https://github.com/ilovn/mini-tunnel/actions/runs/47351943156) passed checksum and provenance verification; all build jobs succeeded and publish was skipped. Neither endpoint built from source.
+- Direct ICE did not nominate. The peers established authenticated `Relay/QUIC/UDP`; baseline overlay probes passed 20/20 in both directions with 0% loss. A scoped 35% random-loss rule on the test UDP Relay path caused both endpoints to use authenticated `Relay/TLS`; probes passed 25/25 in both directions during impairment.
+- The pre-armed 90-second systemd rollback exited successfully and removed the impairment table. Over the following four minutes, both peers stayed on `Relay/TLS`: direct UDP recovery candidates failed authenticated health/probation, and that recovery cycle did not try UDP Relay. Logs confirmed the 15-second empty-mesh recovery cadence. This exposed the direct-candidate validation fallback gap addressed by the next fix; this run does **not** demonstrate return to UDP.
+- Temporary test state and routes were removed; Windows YunShu remained stopped. See the [detailed follow-up report](testing/windows-udp-relay-direct-recovery-2026-12.md). This remains one Windows VM ↔ Guangzhou sample and does not establish direct P2P or a broad NAT/QoS matrix.
+
 ### Current-main Windows UDP Relay QoS fallback and recovery (`3a1d30e`, 2026-12-04)
 
 - Exact-main Windows x64 and Linux x86_64 prebuilt artifacts from [Release staging run 47342548828](https://github.com/ilovn/mini-tunnel/actions/runs/47342548828) passed checksum and Sigstore provenance verification; all artifact jobs succeeded and publish was skipped. Neither endpoint built from source.
