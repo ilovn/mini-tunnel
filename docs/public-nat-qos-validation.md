@@ -2,6 +2,12 @@
 
 Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy verifies packet rewriting and session behavior, but it does not establish interoperability across public NATs. The VPS, domestic NAT, Windows, and cross-border runs below are individual topology samples; they do not complete the broader NAT/QoS matrix.
 
+### Exact-head Windows direct overlay capture and fallback (2026-12-05)
+
+- Exact-main Linux x86_64 and Windows x64 release artifacts from [staging run 47429600507](https://github.com/ilovn/mini-tunnel/actions/runs/47429600507) passed sidecar SHA-256 and Sigstore provenance checks; neither peer was built on the test machines.
+- Windows status captured a brief direct QUIC/UDP path after ICE nomination, but four 200 ms samples showed no received health packet and the coincident Guangzhou overlay pings timed out. The run included a planned Windows peer restart; its 23-second re-establishment outage overlaps this direct window, so it is not a clean direct-path quality measurement.
+- The path fell back to Relay/TLS, then recovered to Relay/QUIC/UDP. During stable Relay intervals, overlay drops/rejects were zero. Detailed counts, cleanup verification, artifact hashes, and limitations are in the [detailed report](testing/windows-direct-overlay-probe-current-head-2026-12.md). This still does not prove stable direct overlay delivery or complete the public NAT/QoS matrix.
+
 ### Exact-head Windows VMware NAT ICE nomination and Relay recovery (`299b609`, 2026-12-05)
 
 - Windows x64 and Linux x86_64 artifacts from exact-head Release staging run [47423730487](https://github.com/ilovn/mini-tunnel/actions/runs/47423730487) passed checksum and Sigstore provenance verification; the full current-head CI run [47421251776](https://github.com/ilovn/mini-tunnel/actions/runs/47421251776) passed. Neither endpoint built from source.
