@@ -35,6 +35,9 @@ groups:
             and on(job, instance) mini_tunnel_relay_internal_failures_total{job="mini-tunnel-relay"}
             and on(job, instance) mini_tunnel_udp_relay_authentication_rejections_total{job="mini-tunnel-relay"}
             and on(job, instance) mini_tunnel_udp_relay_auth_rejections_total{job="mini-tunnel-relay",reason="invalid_ticket"}
+            and on(job, instance) mini_tunnel_udp_relay_auth_rejections_total{job="mini-tunnel-relay",reason="invalid_proof"}
+            and on(job, instance) mini_tunnel_udp_relay_auth_rejections_total{job="mini-tunnel-relay",reason="stale_challenge"}
+            and on(job, instance) mini_tunnel_udp_relay_auth_rejections_total{job="mini-tunnel-relay",reason="replay_conflict"}
             and on(job, instance) mini_tunnel_udp_relay_ticket_rejections_total{job="mini-tunnel-relay",reason="invalid_payload_or_signature"}
             and on(job, instance) mini_tunnel_udp_relay_ticket_rejections_total{job="mini-tunnel-relay",reason="expired"}
             and on(job, instance) mini_tunnel_udp_relay_ticket_rejections_total{job="mini-tunnel-relay",reason="excessive_lifetime"}
