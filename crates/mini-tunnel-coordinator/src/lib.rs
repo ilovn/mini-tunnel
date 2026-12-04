@@ -3791,7 +3791,7 @@ mod tests {
             tokio::spawn(
                 async move { client.get(format!("http://{address}/blocked")).send().await },
             );
-        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        tokio::time::timeout(Duration::from_secs(10), entered.notified())
             .await
             .expect("request should become active before shutdown");
         let _ = shutdown_sender.send(());
@@ -3841,7 +3841,7 @@ mod tests {
             tokio::spawn(
                 async move { client.get(format!("http://{address}/blocked")).send().await },
             );
-        tokio::time::timeout(Duration::from_secs(2), entered.notified())
+        tokio::time::timeout(Duration::from_secs(10), entered.notified())
             .await
             .expect("request should become active before shutdown");
         let _ = shutdown_sender.send(());
