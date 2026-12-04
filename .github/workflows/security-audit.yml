@@ -21,15 +21,17 @@ jobs:
         run: cargo install cargo-audit --version 0.22.2 --locked
 
       - name: Check RustSec advisories
-        # These advisories only reach the active graph through SQLx's disabled optional drivers.
+        # These advisories currently match lockfile packages that are not in the active graph.
         # SQLx 0.9 requires Rust 1.94, above this project's Rust 1.89 MSRV.
-        # Keep both drivers out of the graph while auditing all other dependencies/advisories.
+        # Keep the affected SQLx drivers and vulnerable crates out of the graph while auditing
+        # all other dependencies/advisories. Check both drivers and advisory package names so a
+        # future alternate dependency path cannot silently inherit these global exceptions.
         run: |
-          for driver in sqlx-mysql sqlx-sqlite; do
-            driver_tree="$(cargo tree -i "$driver" --target all --locked --prefix none 2>/dev/null)"
-            if [ -n "$driver_tree" ]; then
-              printf '%s\n' "$driver_tree"
-              echo "The $driver became active; remove its advisory exception and resolve its vulnerability." >&2
+          for package in sqlx-mysql sqlx-sqlite rsa libsqlite3-sys; do
+            package_tree="$(cargo tree -i "$package" --target all --locked --prefix none 2>/dev/null)"
+            if [ -n "$package_tree" ]; then
+              printf '%s\n' "$package_tree"
+              echo "The $package became active; remove the matching advisory exception and resolve its vulnerability." >&2
               exit 1
             fi
           done
