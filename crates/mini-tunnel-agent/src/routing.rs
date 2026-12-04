@@ -11,12 +11,14 @@ use std::{
     time::Duration,
 };
 
+use futures_util::{StreamExt, stream};
 use thiserror::Error;
 
 const ROUTE_COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 // Windows route changes can take longer while the IP Helper service reconciles a newly
 // created Wintun interface. Keep that wait bounded, but give it enough room for slow runners.
 const WINDOWS_ROUTE_COMMAND_TIMEOUT: Duration = Duration::from_secs(30);
+const ROUTE_CLEANUP_CONCURRENCY: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoutingPlatform {
@@ -144,6 +146,25 @@ impl RouteLease {
     pub async fn remove(self, runner: &dyn RouteRunner) -> Result<(), RouteError> {
         execute(runner, &self.remove, "delete").await
     }
+}
+
+/// Remove all routes owned by these leases concurrently and return every failure.
+///
+/// Each individual OS command remains bounded by `execute`; a fixed concurrency
+/// cap prevents mesh shutdown from serializing every route without spawning an
+/// unbounded number of OS processes for large meshes.
+pub async fn remove_routes(
+    routes: impl IntoIterator<Item = RouteLease>,
+    runner: &dyn RouteRunner,
+) -> Vec<RouteError> {
+    stream::iter(routes)
+        .map(|route| route.remove(runner))
+        .buffer_unordered(ROUTE_CLEANUP_CONCURRENCY)
+        .collect::<Vec<_>>()
+        .await
+        .into_iter()
+        .filter_map(Result::err)
+        .collect()
 }
 
 /// Install one peer `/32` route and return a lease that can remove that exact route.
@@ -414,6 +435,39 @@ mod tests {
         }
     }
 
+    struct DelayedRunner {
+        delay: Duration,
+        active: std::sync::atomic::AtomicUsize,
+        max_active: std::sync::atomic::AtomicUsize,
+        fail: bool,
+    }
+
+    impl RouteRunner for DelayedRunner {
+        fn run<'a>(
+            &'a self,
+            _command: &'a RouteCommand,
+        ) -> Pin<Box<dyn Future<Output = io::Result<Output>> + Send + 'a>> {
+            Box::pin(async move {
+                use std::sync::atomic::Ordering;
+
+                let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+                self.max_active.fetch_max(active, Ordering::SeqCst);
+                tokio::time::sleep(self.delay).await;
+                self.active.fetch_sub(1, Ordering::SeqCst);
+                let code = i32::from(self.fail);
+                Ok(Output {
+                    status: exit_status(code),
+                    stdout: Vec::new(),
+                    stderr: if self.fail {
+                        b"simulated route delete failure".to_vec()
+                    } else {
+                        Vec::new()
+                    },
+                })
+            })
+        }
+    }
+
     #[tokio::test]
     async fn linux_add_and_remove_use_exact_peer_host_route() {
         let runner = FakeRunner::default();
@@ -600,6 +654,84 @@ mod tests {
                         .to_vec(),
                 },
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn route_leases_are_removed_concurrently_and_all_failures_are_returned() {
+        use std::sync::atomic::Ordering;
+        use std::time::Instant;
+
+        let setup = FakeRunner::default();
+        let mut routes = Vec::new();
+        for host in 2..36 {
+            routes.push(
+                install_peer_route(
+                    &setup,
+                    RoutingPlatform::Linux,
+                    "tun7",
+                    Ipv4Addr::new(10, 77, 0, host),
+                )
+                .await
+                .expect("install IPv4 host route"),
+            );
+            routes.push(
+                install_peer_ipv6_route(
+                    &setup,
+                    RoutingPlatform::Linux,
+                    "tun7",
+                    Ipv6Addr::new(0xfd12, 0x3456, 0, 0, 0, 0, 0, u16::from(host)),
+                )
+                .await
+                .expect("install IPv6 host route"),
+            );
+        }
+
+        let runner = DelayedRunner {
+            delay: Duration::from_millis(50),
+            active: std::sync::atomic::AtomicUsize::new(0),
+            max_active: std::sync::atomic::AtomicUsize::new(0),
+            fail: false,
+        };
+        let started = Instant::now();
+        let failures = remove_routes(routes, &runner).await;
+        assert!(failures.is_empty());
+        assert_eq!(runner.max_active.load(Ordering::SeqCst), 64);
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "68 route deletions should use bounded parallel batches, not 68 serial windows"
+        );
+
+        let failed_routes = vec![
+            install_peer_route(
+                &setup,
+                RoutingPlatform::Linux,
+                "tun7",
+                Ipv4Addr::new(10, 77, 1, 2),
+            )
+            .await
+            .expect("install failed-case IPv4 route"),
+            install_peer_ipv6_route(
+                &setup,
+                RoutingPlatform::Linux,
+                "tun7",
+                "fd12:3456:1::2".parse().expect("valid peer IPv6"),
+            )
+            .await
+            .expect("install failed-case IPv6 route"),
+        ];
+        let failing_runner = DelayedRunner {
+            delay: Duration::from_millis(1),
+            active: std::sync::atomic::AtomicUsize::new(0),
+            max_active: std::sync::atomic::AtomicUsize::new(0),
+            fail: true,
+        };
+        let failures = remove_routes(failed_routes, &failing_runner).await;
+        assert_eq!(failures.len(), 2, "report every failed route deletion");
+        assert!(
+            failures
+                .iter()
+                .all(|error| error.to_string().contains("delete"))
         );
     }
 

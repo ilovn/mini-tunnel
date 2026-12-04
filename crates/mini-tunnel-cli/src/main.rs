@@ -3081,7 +3081,11 @@ async fn run_peer_tunnel(
         {
             Ok(route_v6) => (Some(route), Some(route_v6)),
             Err(error) => {
-                let _ = route.remove(&runner).await;
+                let failures = mini_tunnel_agent::routing::remove_routes([route], &runner).await;
+                log_route_cleanup_errors(
+                    "rolling back a failed single-peer route setup",
+                    &failures,
+                );
                 return Err(error.into());
             }
         }
@@ -3136,25 +3140,25 @@ async fn run_peer_tunnel(
             Ok(())
         },
     };
-    let mut cleanup_error = None;
-    if let Some(route_v6) = route_v6
-        && let Err(error) = route_v6.remove(&runner).await
-    {
-        cleanup_error = Some(error);
-    }
-    if let Some(route) = route
-        && let Err(error) = route.remove(&runner).await
-    {
-        cleanup_error.get_or_insert(error);
-    }
-    if let Some(error) = cleanup_error {
-        return Err(error.into());
+    let failures =
+        mini_tunnel_agent::routing::remove_routes(route.into_iter().chain(route_v6), &runner).await;
+    if !failures.is_empty() {
+        log_route_cleanup_errors("removing single-peer routes", &failures);
+        return Err(Box::new(
+            failures.into_iter().next().expect("nonempty errors"),
+        ));
     }
     for task in accept_tasks.0.drain(..) {
         task.abort();
         let _ = task.await;
     }
     tunnel_result
+}
+
+fn log_route_cleanup_errors(context: &str, errors: &[mini_tunnel_agent::routing::RouteError]) {
+    for error in errors {
+        tracing::error!(context, %error, "peer route cleanup failed");
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -5642,12 +5646,13 @@ async fn run_peer_mesh(
                     routes.insert(peer_ipv4, route);
                 }
                 Err(error) => {
-                    for route in routes_v6.drain().map(|(_, route)| route) {
-                        let _ = route.remove(&runner).await;
-                    }
-                    for route in routes.drain().map(|(_, route)| route) {
-                        let _ = route.remove(&runner).await;
-                    }
+                    let installed_routes = routes_v6
+                        .drain()
+                        .map(|(_, route)| route)
+                        .chain(routes.drain().map(|(_, route)| route));
+                    let failures =
+                        mini_tunnel_agent::routing::remove_routes(installed_routes, &runner).await;
+                    log_route_cleanup_errors("rolling back failed mesh route setup", &failures);
                     return Err(error.into());
                 }
             }
@@ -5664,15 +5669,18 @@ async fn run_peer_mesh(
                         routes_v6.insert(peer_ipv6, route);
                     }
                     Err(error) => {
-                        if let Some(route) = routes.remove(&peer_ipv4) {
-                            let _ = route.remove(&runner).await;
-                        }
-                        for route in routes_v6.drain().map(|(_, route)| route) {
-                            let _ = route.remove(&runner).await;
-                        }
-                        for route in routes.drain().map(|(_, route)| route) {
-                            let _ = route.remove(&runner).await;
-                        }
+                        let current_route = routes.remove(&peer_ipv4);
+                        let installed_routes = current_route
+                            .into_iter()
+                            .chain(routes_v6.drain().map(|(_, route)| route))
+                            .chain(routes.drain().map(|(_, route)| route));
+                        let failures =
+                            mini_tunnel_agent::routing::remove_routes(installed_routes, &runner)
+                                .await;
+                        log_route_cleanup_errors(
+                            "rolling back failed IPv6 mesh route setup",
+                            &failures,
+                        );
                         return Err(error.into());
                     }
                 }
@@ -5746,9 +5754,11 @@ async fn run_peer_mesh(
                             match install_peer_ipv6_route(&runner, RoutingPlatform::current(), &interface, peer_ipv6).await {
                                 Ok(route) => { routes_v6.insert(peer_ipv6, route); }
                                 Err(error) => {
-                                    if let Some(route) = routes.remove(&address) {
-                                        let _ = route.remove(&runner).await;
-                                    }
+                                    let failures = mini_tunnel_agent::routing::remove_routes(
+                                        routes.remove(&address),
+                                        &runner,
+                                    ).await;
+                                    log_route_cleanup_errors("rolling back failed dynamic IPv6 route setup", &failures);
                                     eprintln!("could not add IPv6 route for dynamic mesh peer {peer_ipv6}: {error}");
                                     peer.channel.close_async().await;
                                     continue;
@@ -5757,31 +5767,26 @@ async fn run_peer_mesh(
                         }
                     }
                     if let Err(error) = pump_updates_tx.send(mini_tunnel_agent::tunnel::MeshPeerUpdate::Add(peer)).await {
-                        if let Some(route) = routes.remove(&address) {
-                            let _ = route.remove(&runner).await;
-                        }
-                        if let Some(peer_ipv6) = peer_ipv6
-                            && let Some(route) = routes_v6.remove(&peer_ipv6)
-                        {
-                            let _ = route.remove(&runner).await;
-                        }
+                        let installed_routes = routes.remove(&address)
+                            .into_iter()
+                            .chain(peer_ipv6.and_then(|peer_ipv6| routes_v6.remove(&peer_ipv6)));
+                        let failures = mini_tunnel_agent::routing::remove_routes(installed_routes, &runner).await;
+                        log_route_cleanup_errors("rolling back a rejected dynamic mesh peer", &failures);
                         eprintln!("mesh packet pump stopped before peer {address} could be added: {error}");
                     }
                 }
                 Some(mini_tunnel_agent::tunnel::MeshPeerUpdate::Remove(address)) => {
                     let _ = pump_updates_tx.send(mini_tunnel_agent::tunnel::MeshPeerUpdate::Remove(address)).await;
-                    if let Some(route) = routes.remove(&address)
-                        && let Err(error) = route.remove(&runner).await
-                    {
-                        eprintln!("could not remove route for mesh peer {address}: {error}");
-                    }
-                    if let Some(peer_ipv6) = mini_tunnel_protocol::overlay_ipv6_address(
+                    let peer_ipv6 = mini_tunnel_protocol::overlay_ipv6_address(
                         network_id,
                         address,
-                    ) && let Some(route) = routes_v6.remove(&peer_ipv6)
-                        && let Err(error) = route.remove(&runner).await
-                    {
-                        eprintln!("could not remove IPv6 route for mesh peer {peer_ipv6}: {error}");
+                    );
+                    let installed_routes = routes.remove(&address)
+                        .into_iter()
+                        .chain(peer_ipv6.and_then(|peer_ipv6| routes_v6.remove(&peer_ipv6)));
+                    let failures = mini_tunnel_agent::routing::remove_routes(installed_routes, &runner).await;
+                    if !failures.is_empty() {
+                        log_route_cleanup_errors(&format!("removing routes for mesh peer {address}"), &failures);
                     }
                 }
                 Some(mini_tunnel_agent::tunnel::MeshPeerUpdate::CandidatesChanged(address)) => {
@@ -5793,19 +5798,13 @@ async fn run_peer_mesh(
             }
         }
     };
-    let mut cleanup_error = None;
-    for route in routes.into_values() {
-        if let Err(error) = route.remove(&runner).await {
-            cleanup_error.get_or_insert(error);
-        }
-    }
-    for route in routes_v6.into_values() {
-        if let Err(error) = route.remove(&runner).await {
-            cleanup_error.get_or_insert(error);
-        }
-    }
-    if let Some(error) = cleanup_error {
-        return Err(error.into());
+    let installed_routes = routes.into_values().chain(routes_v6.into_values());
+    let failures = mini_tunnel_agent::routing::remove_routes(installed_routes, &runner).await;
+    if !failures.is_empty() {
+        log_route_cleanup_errors("removing mesh routes", &failures);
+        return Err(Box::new(
+            failures.into_iter().next().expect("nonempty errors"),
+        ));
     }
     tunnel_result
 }
