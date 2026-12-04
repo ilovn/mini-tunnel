@@ -2,6 +2,12 @@
 
 Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy verifies packet rewriting and session behavior, but it does not establish interoperability across public NATs. The VPS, domestic NAT, Windows, and cross-border runs below are individual topology samples; they do not complete the broader NAT/QoS matrix.
 
+### Exact-head Windows VMware NAT ↔ Docker NAT overlay (`0628fb9`, 2026-12-05)
+
+- Exact-head prebuilt Windows x64 and Linux x86_64 artifacts from [Release staging run 47374199347](https://github.com/ilovn/mini-tunnel/actions/runs/47374199347) passed checksum and Sigstore provenance verification; neither endpoint built from source.
+- Windows VMware NAT and Docker NAT peers joined a fresh network and passed settled bidirectional overlay pings over authenticated `Relay/QUIC/UDP`: Windows→Docker 10/10, 0% loss, 22 ms average; Docker→Windows 20/20, 0% loss, 27.324 ms average. Relay metrics showed one active UDP session, 4,546 forwarded datagrams, and zero drops, rate limits, rejects, or send errors.
+- ICE did not nominate any of four candidate pairs; the path used UDP Relay. The run did not test induced QoS loss, UDP outage, TCP downgrade, or long-duration stability. Temporary test processes, routes, credentials, and files were removed; Windows and Guangzhou default routes and Guangzhou production services were preserved, and Docker EasyTier remained online. See the [detailed report](testing/windows-docker-nat-exact-head-0628fb9-2026-12.md). This is one topology sample and does not complete the public NAT/QoS matrix.
+
 ### Windows ↔ Guangzhou validation-failure UDP Relay recovery (`3e187db`, 2026-12-04)
 
 - Tested exact `origin/main` commit `3e187dbbc218c8a19b272fbc59ad04b2d425c66f` with the Windows x64 and Linux x86_64 artifacts from [Release staging run 47364012070](https://github.com/ilovn/mini-tunnel/actions/runs/47364012070). Both artifact jobs succeeded; SHA-256 and Sigstore provenance were verified against the exact commit. The publish job was skipped.
