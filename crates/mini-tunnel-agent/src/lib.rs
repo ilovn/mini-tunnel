@@ -301,6 +301,7 @@ const MAX_INCOMPLETE_PACKETS: usize = 4;
 const MAX_FRAGMENT_BUFFER_BYTES: usize = MAX_INCOMPLETE_PACKETS * MAX_TUN_PACKET;
 const FRAGMENT_TTL: Duration = Duration::from_secs(5);
 const PEER_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+const RELAY_PAIR_READY_TIMEOUT: Duration = Duration::from_secs(4);
 const TCP_PEER_FRAME_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 const TCP_PEER_FRAME_READ_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_PENDING_QUIC_HANDSHAKES: usize = 32;
@@ -1971,7 +1972,12 @@ pub async fn connect_relay_peer(
         .decode(proof)
         .map_err(|_| IdentityError::UnauthorizedPeer)?;
     socket.write_all(&proof).await?;
-    if socket.read_u8().await? != 2 {
+    let ready = tokio::time::timeout(RELAY_PAIR_READY_TIMEOUT, socket.read_u8())
+        .await
+        .map_err(|_| {
+            IdentityError::Transport("Relay peer pairing did not complete before timeout".into())
+        })??;
+    if ready != 2 {
         return Err(IdentityError::UnauthorizedPeer);
     }
     let remote = socket.peer_addr()?;
@@ -4323,6 +4329,63 @@ mod tests {
         );
         restarted_task.abort();
         fs::remove_dir_all(temp).unwrap();
+    }
+
+    #[tokio::test]
+    async fn relay_peer_pairing_wait_is_bounded_before_server_pair_timeout() {
+        let temp = std::env::temp_dir().join(format!(
+            "mini-tunnel-relay-pair-timeout-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let a = Identity::load_or_create_at(temp.join("a/device.key")).unwrap();
+        let b = Identity::load_or_create_at(temp.join("b/device.key")).unwrap();
+        let secret = [93_u8; 32];
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let relay_addr = listener.local_addr().unwrap();
+        let relay =
+            mini_tunnel_relay::RelayServer::new(mini_tunnel_relay::RelayConfig::new(secret));
+        let relay_task = tokio::spawn(async move { relay.run(listener).await });
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let ticket = mini_tunnel_protocol::issue_relay_ticket(
+            &secret,
+            &mini_tunnel_protocol::RelayTicketClaims {
+                version: mini_tunnel_protocol::RELAY_TICKET_VERSION,
+                network_id: "relay-pair-timeout-test".into(),
+                source_device_id: a.device_id(),
+                target_device_id: b.device_id(),
+                session_id: [94_u8; 16],
+                ticket_id: [95_u8; 16],
+                expires_at_ms: now + 60_000,
+            },
+        )
+        .unwrap();
+
+        // The Relay's default pair timeout is 40 seconds. A missing peer must not
+        // keep this client's fallback connector blocked for that whole interval.
+        let connect = tokio::time::timeout(
+            Duration::from_secs(6),
+            connect_relay_peer(
+                relay_addr,
+                &ticket,
+                "relay-pair-timeout-test",
+                &a,
+                &b.device_id(),
+                b.public_key(),
+            ),
+        )
+        .await;
+        relay_task.abort();
+        let _ = relay_task.await;
+        fs::remove_dir_all(temp).unwrap();
+        assert!(
+            matches!(connect, Ok(Err(IdentityError::Transport(_)))),
+            "client should stop waiting for the absent peer before the Relay's 40-second timeout"
+        );
     }
 
     #[cfg(unix)]
