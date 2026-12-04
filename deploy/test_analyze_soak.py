@@ -258,6 +258,7 @@ class AnalyzeSoakTests(unittest.TestCase):
                     "io_failures": 0,
                     "internal_failures": 0,
                 },
+                "diagnostic_increases": {"pairing_timeouts": None},
                 "classified_failure_metrics": False,
                 "gated_handshake_failures_increase": 1,
                 "legacy_failures_without_relay_path": 0,
@@ -360,6 +361,43 @@ class AnalyzeSoakTests(unittest.TestCase):
         self.assertEqual(
             report["relay_metrics"]["handshake_failure_class_increases"]["malformed_protocol"],
             2,
+        )
+        self.assertEqual(report["relay_metrics"]["gated_handshake_failures_increase"], 0)
+
+    def test_authenticated_peer_pairing_timeouts_are_reported_without_gating_soak(self) -> None:
+        start = {**RELAY_FAILURE_CLASS_METRICS}
+        end = {**RELAY_FAILURE_CLASS_METRICS}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "relay-pairing-timeouts.jsonl"
+            write_jsonl(
+                path,
+                [
+                    row(
+                        1,
+                        0,
+                        probe={"sent": 5, "received": 5},
+                        relay={
+                            "mini_tunnel_relay_handshake_failures_total": 0,
+                            "mini_tunnel_relay_pairing_timeouts_total": 0,
+                            **start,
+                        },
+                    ),
+                    row(
+                        2,
+                        10,
+                        probe={"sent": 5, "received": 5},
+                        relay={
+                            "mini_tunnel_relay_handshake_failures_total": 0,
+                            "mini_tunnel_relay_pairing_timeouts_total": 2,
+                            **end,
+                        },
+                    ),
+                ],
+            )
+            report = self.analyze(path)
+        self.assertTrue(report["passed"])
+        self.assertEqual(
+            report["relay_metrics"]["diagnostic_increases"]["pairing_timeouts"], 2
         )
         self.assertEqual(report["relay_metrics"]["gated_handshake_failures_increase"], 0)
 

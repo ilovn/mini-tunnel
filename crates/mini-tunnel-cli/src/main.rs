@@ -805,6 +805,9 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
          # HELP mini_tunnel_relay_active_sessions Pending or established relay sessions.\n\
          # TYPE mini_tunnel_relay_active_sessions gauge\n\
          mini_tunnel_relay_active_sessions {}\n\
+         # HELP mini_tunnel_relay_pairing_timeouts_total Authenticated relay connections closed because the opposite peer did not join before the pairing deadline.\n\
+         # TYPE mini_tunnel_relay_pairing_timeouts_total counter\n\
+         mini_tunnel_relay_pairing_timeouts_total {}\n\
          # HELP mini_tunnel_relay_accepted_connections_total TCP connections accepted by the listener.\n\
          # TYPE mini_tunnel_relay_accepted_connections_total counter\n\
          mini_tunnel_relay_accepted_connections_total {}\n\
@@ -893,6 +896,7 @@ async fn relay_metrics(State(relay): State<RelayMetricsState>) -> impl IntoRespo
         stats.max_connections,
         stats.max_connections_per_source_ip,
         stats.active_sessions,
+        stats.pairing_timeouts_total,
         stats.accepted_connections_total,
         stats.capacity_rejections_total,
         stats.handshake_failures_total,
@@ -10261,6 +10265,7 @@ mod tests {
         let body = metrics.text().await.expect("metrics body");
         assert!(body.contains("mini_tunnel_relay_active_connections 0"));
         assert!(body.contains("mini_tunnel_relay_active_sessions 0"));
+        assert!(body.contains("mini_tunnel_relay_pairing_timeouts_total 0"));
         assert!(body.contains("mini_tunnel_relay_bytes_forwarded_total 0"));
         assert!(body.contains("mini_tunnel_relay_max_session_bytes_per_second 2"));
         assert!(body.contains("mini_tunnel_relay_max_network_bytes_per_second 3"));

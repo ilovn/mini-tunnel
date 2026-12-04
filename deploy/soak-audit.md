@@ -74,12 +74,17 @@ without missing sequence numbers or an excessive sample gap. A healthy path tran
 
 When Relay metrics are present in the JSONL, the report summarizes active connection
 and session peaks, bytes forwarded, the aggregate handshake-failure increase, and any
-classified failure deltas. With the classified metrics, pairing/state rejections and
+classified failure deltas. It separately reports `pairing_timeouts`: authenticated Relay
+connections that expired while waiting for the opposite peer. This can happen while two
+peers converge on fallback at different times; it is diagnostic and does not fail the soak.
+With the classified metrics, pairing/state rejections and
 server I/O/internal failures gate the run; malformed requests, ticket/identity rejects,
 client disconnects, and authentication timeouts remain visible diagnostics because a
 public listener can receive unrelated Internet probes.
 
 Older JSONL files with only the aggregate counter do not identify the failure source.
+They also predate the pairing-timeout diagnostic; its increase is reported as unknown for
+those files rather than inferred as zero.
 An increase gates the run only when a Relay path was observed or an active Relay session
 was present. If all recorded paths are direct and the maximum Relay session count is
 zero, the increase is reported as an unattributed diagnostic rather than a peer outage.

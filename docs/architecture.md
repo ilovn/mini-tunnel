@@ -118,7 +118,7 @@ TCP fallback 的帧格式：`u32_be frame_length | encrypted_packet`，最大 fr
 - **路径监测**：peer 心跳与数据面 ACK/RTT 采样分开；加密数据包使用 64-bit packet number 和 replay window；过期数据不重放。控制数据可靠，IP 数据根据承载语义传递，不在应用层盲目重复 TCP 包。
 - **Relay 流量配额**：TCP Relay 可选按认证会话、network、network 内 device 设置双向共享的 bytes/s token bucket。network 配额由该 Relay 进程处理的网络内所有会话共享；device 配额由该进程中涉及该设备的所有会话共享，每个转发字节同时计入两端设备配额。初始 burst 为 `min(rate, 64 KiB)`；未配置时不限速。配额状态仅在活跃配对会话期间保留，关闭或取消时释放；独立 Relay 副本不共享配额。QUIC 使用拥塞控制。支持 MTU 探测、网络切换、DNS 配置可选和准确系统路由清理。
 - **故障隔离**：单 peer 会话崩溃不影响其他 peer；每连接独立队列/任务；TUN 背压时丢弃超时包并计数，不能耗尽内存。
-- **可观测性**：`status` 显示状态/路径类型/RTT/loss/最近切换原因；本机可导出 Prometheus 格式指标或诊断包。服务端提供注册失败、打洞成功率、relay 使用率、时延/丢包、限流和过期 ticket 指标；用户数据不进入 telemetry。
+- **可观测性**：`status` 显示状态/路径类型/RTT/loss/最近切换原因；本机可导出 Prometheus 格式指标或诊断包。TCP Relay 的 `mini_tunnel_relay_pairing_timeouts_total` 单独统计已认证连接等待对端超时；这是 fallback 收敛诊断，不并入认证失败或 soak 可用性故障计数。服务端提供注册失败、打洞成功率、relay 使用率、时延/丢包、限流和过期 ticket 指标；用户数据不进入 telemetry。
 - **配置保护**：配置和成员凭证都有 lease/epoch；过期配置进入只读断网保护策略；新配置先校验路由冲突，原子替换，失败回滚原路由和 TUN 地址。
 
 ## 8. 威胁与安全控制

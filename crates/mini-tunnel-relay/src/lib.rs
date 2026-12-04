@@ -81,6 +81,8 @@ pub struct RelayStats {
     pub active_sessions: usize,
     pub accepted_connections_total: u64,
     pub capacity_rejections_total: u64,
+    /// Authenticated first-side connections closed because the opposite peer did not arrive.
+    pub pairing_timeouts_total: u64,
     pub handshake_failures_total: u64,
     pub handshake_failure_classes: RelayHandshakeFailureStats,
     pub bytes_forwarded_total: u64,
@@ -193,6 +195,7 @@ struct RelayInner {
     max_connections_per_source_ip: usize,
     accepted_connections_total: AtomicU64,
     capacity_rejections_total: AtomicU64,
+    pairing_timeouts_total: AtomicU64,
     handshake_failures_total: AtomicU64,
     handshake_failure_classes: RelayHandshakeFailureCounters,
     bytes_forwarded_total: AtomicU64,
@@ -356,6 +359,7 @@ impl RelayServer {
                 max_connections_per_source_ip: source_limit,
                 accepted_connections_total: AtomicU64::new(0),
                 capacity_rejections_total: AtomicU64::new(0),
+                pairing_timeouts_total: AtomicU64::new(0),
                 handshake_failures_total: AtomicU64::new(0),
                 handshake_failure_classes: RelayHandshakeFailureCounters::default(),
                 bytes_forwarded_total: AtomicU64::new(0),
@@ -381,6 +385,7 @@ impl RelayServer {
                 .accepted_connections_total
                 .load(Ordering::Relaxed),
             capacity_rejections_total: self.inner.capacity_rejections_total.load(Ordering::Relaxed),
+            pairing_timeouts_total: self.inner.pairing_timeouts_total.load(Ordering::Relaxed),
             handshake_failures_total: self.inner.handshake_failures_total.load(Ordering::Relaxed),
             handshake_failure_classes: self.inner.handshake_failure_classes.snapshot(),
             bytes_forwarded_total: self.inner.bytes_forwarded_total.load(Ordering::Relaxed),
@@ -623,7 +628,9 @@ async fn pair_session(
             return;
         }
     };
+    let pair_started_at = Instant::now();
     let pair_deadline = tokio::time::Instant::now() + inner.config.pair_timeout;
+    let mut pairing_timed_out = false;
     let second = 'wait: loop {
         let mut probe = [0; 1];
         tokio::select! {
@@ -642,12 +649,26 @@ async fn pair_session(
                 }
             }
             _ = wait_for_shutdown(&mut shutdown) => break 'wait None,
-            _ = tokio::time::sleep_until(pair_deadline) => break 'wait None,
+            _ = tokio::time::sleep_until(pair_deadline) => {
+                pairing_timed_out = true;
+                break 'wait None;
+            },
         }
     };
     let mut second = match second {
         Some(second) => second,
         None => {
+            if pairing_timed_out {
+                inner.pairing_timeouts_total.fetch_add(1, Ordering::Relaxed);
+                tracing::info!(
+                    network_id = %key.network_id,
+                    first_device_id = %first.claims.source_device_id,
+                    second_device_id = %first.claims.target_device_id,
+                    wait_ms = pair_started_at.elapsed().as_millis() as u64,
+                    reason = "peer_pair_timeout",
+                    "authenticated relay connection closed before its peer joined"
+                );
+            }
             remove_session(&inner, &key, generation).await;
             return;
         }
@@ -2257,6 +2278,43 @@ mod tests {
 
         drop(stream_a);
         drop(stream_b);
+        relay_task.abort();
+    }
+
+    #[tokio::test]
+    async fn unpaired_authenticated_connection_records_pairing_timeout_not_handshake_failure() {
+        let key = [34; 32];
+        let a = identity(34);
+        let b = identity(35);
+        let ticket = issue_relay_ticket(&key, &claims(&a, &b, 34)).expect("relay ticket");
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .await
+            .expect("bind relay");
+        let address = listener.local_addr().expect("relay address");
+        let mut config = RelayConfig::new(key);
+        config.pair_timeout = Duration::from_millis(50);
+        let relay = RelayServer::new(config);
+        let observed_relay = relay.clone();
+        let relay_task = tokio::spawn(async move { relay.run(listener).await });
+
+        let mut waiting_peer = connect_and_authenticate(address, &ticket, &a).await;
+        let ready = tokio::time::timeout(Duration::from_secs(1), waiting_peer.read_u8())
+            .await
+            .expect("unpaired peer should be closed within the pairing timeout");
+        assert_eq!(
+            ready
+                .expect_err("Relay must not mark an unpaired stream ready")
+                .kind(),
+            io::ErrorKind::UnexpectedEof
+        );
+
+        let stats = observed_relay.stats().await;
+        assert_eq!(stats.pairing_timeouts_total, 1);
+        assert_eq!(stats.handshake_failures_total, 0);
+        assert_eq!(stats.handshake_failure_classes.timeouts_total, 0);
+        assert_eq!(stats.active_sessions, 0);
+        assert_eq!(stats.active_connections, 0);
+
         relay_task.abort();
     }
 

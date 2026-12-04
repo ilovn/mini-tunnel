@@ -23,6 +23,9 @@ RELAY_FAILURE_CLASS_METRICS = {
     "io_failures": "mini_tunnel_relay_io_failures_total",
     "internal_failures": "mini_tunnel_relay_internal_failures_total",
 }
+RELAY_DIAGNOSTIC_METRICS = {
+    "pairing_timeouts": "mini_tunnel_relay_pairing_timeouts_total",
+}
 
 
 def parse_timestamp(value: Any) -> dt.datetime | None:
@@ -176,6 +179,7 @@ def analyze_file(
                 "mini_tunnel_relay_handshake_failures_total",
                 "mini_tunnel_relay_bytes_forwarded_total",
                 *RELAY_FAILURE_CLASS_METRICS.values(),
+                *RELAY_DIAGNOSTIC_METRICS.values(),
             )
             if all(field in relay for field in RELAY_FAILURE_CLASS_METRICS.values()):
                 classified_relay_samples += 1
@@ -206,6 +210,10 @@ def analyze_file(
     failure_class_increases = {
         name: counter_increase(relay_values[metric])
         for name, metric in RELAY_FAILURE_CLASS_METRICS.items()
+    }
+    relay_diagnostic_increases = {
+        name: counter_increase(relay_values[metric]) if relay_values[metric] else None
+        for name, metric in RELAY_DIAGNOSTIC_METRICS.items()
     }
     classified_failure_metrics = (
         relay_sample_count > 0 and classified_relay_samples == relay_sample_count
@@ -244,6 +252,7 @@ def analyze_file(
         else None,
         "handshake_failures_increase": relay_handshake_failure_increase,
         "handshake_failure_class_increases": failure_class_increases,
+        "diagnostic_increases": relay_diagnostic_increases,
         "classified_failure_metrics": classified_failure_metrics,
         "gated_handshake_failures_increase": gated_relay_failure_increase,
         "legacy_failures_without_relay_path": legacy_failures_without_relay_path,

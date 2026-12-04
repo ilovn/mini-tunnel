@@ -40,6 +40,7 @@ RELAY_DIAGNOSTIC_METRIC_NAMES = (
     "mini_tunnel_relay_client_disconnects_total",
     "mini_tunnel_relay_io_failures_total",
     "mini_tunnel_relay_internal_failures_total",
+    "mini_tunnel_relay_pairing_timeouts_total",
 )
 RELAY_METRIC_NAMES = RELAY_REQUIRED_METRIC_NAMES + RELAY_DIAGNOSTIC_METRIC_NAMES
 _NO_REDIRECT = urllib.request.build_opener(

@@ -148,6 +148,7 @@ class SoakMonitorTests(unittest.TestCase):
             "mini_tunnel_relay_client_disconnects_total 0\n"
             "mini_tunnel_relay_io_failures_total 0\n"
             "mini_tunnel_relay_internal_failures_total 0\n"
+            "mini_tunnel_relay_pairing_timeouts_total 1\n"
             "mini_tunnel_relay_bytes_forwarded_total 1024\n"
             "private_metric{peer=\"secret\"} 99\n"
             "mini_tunnel_relay_active_sessions NaN\n"
@@ -166,6 +167,7 @@ class SoakMonitorTests(unittest.TestCase):
                 "mini_tunnel_relay_client_disconnects_total": 0,
                 "mini_tunnel_relay_io_failures_total": 0,
                 "mini_tunnel_relay_internal_failures_total": 0,
+                "mini_tunnel_relay_pairing_timeouts_total": 1,
                 "mini_tunnel_relay_bytes_forwarded_total": 1024,
             },
         )
