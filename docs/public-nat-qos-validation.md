@@ -2,6 +2,13 @@
 
 Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy verifies packet rewriting and session behavior, but it does not establish interoperability across public NATs. The VPS, domestic NAT, Windows, and cross-border runs below are individual topology samples; they do not complete the broader NAT/QoS matrix.
 
+### Windows ↔ Guangzhou validation-failure UDP Relay recovery (`3e187db`, 2026-12-04)
+
+- Tested exact `origin/main` commit `3e187dbbc218c8a19b272fbc59ad04b2d425c66f` with the Windows x64 and Linux x86_64 artifacts from [Release staging run 47364012070](https://github.com/ilovn/mini-tunnel/actions/runs/47364012070). Both artifact jobs succeeded; SHA-256 and Sigstore provenance were verified against the exact commit. The publish job was skipped.
+- On the Windows VMware guest ↔ Guangzhou VPS, direct ICE did not nominate. The authenticated `Relay/QUIC/UDP` baseline passed 20/20 overlay pings in each direction. A narrowly scoped 35% random UDP loss rule on the dedicated test UDP Relay path caused both peers to fall back to authenticated `Relay/TLS`; both directions passed 25/25 during impairment. The pre-armed 90-second rollback exited successfully and removed the nftables table.
+- After rollback, a direct `QUIC/UDP` recovery candidate failed authenticated health validation with `connection lost`. The new recovery path then attempted authenticated UDP Relay in that same recovery cycle; its probation passed, and the peer promoted back to `Relay/QUIC/UDP`. This directly validates the reported regression fix on this topology.
+- Post-recovery overlay samples passed 20/20 Windows→Guangzhou and 19/20 Guangzhou→Windows (one packet lost). Temporary services, tasks, routes, credentials, and filters were removed; YunShu remained stopped, Windows' default gateway was preserved, and Guangzhou production listeners/default route remained. See the [detailed report](testing/windows-udp-relay-validation-failure-recovery-2026-12.md). This does not establish direct Windows P2P or a broad NAT matrix.
+
 ### Windows ↔ Guangzhou UDP Relay impairment and recovery follow-up (`c2f77d5`, 2026-12-04)
 
 - Exact-main prebuilt Windows x64 and Linux x86_64 artifacts from Release staging run [47351943156](https://github.com/ilovn/mini-tunnel/actions/runs/47351943156) passed checksum and provenance verification; all build jobs succeeded and publish was skipped. Neither endpoint built from source.
