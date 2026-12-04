@@ -2,6 +2,13 @@
 
 Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy verifies packet rewriting and session behavior, but it does not establish interoperability across public NATs. The VPS, domestic NAT, Windows, and cross-border runs below are individual topology samples; they do not complete the broader NAT/QoS matrix.
 
+### Exact-current-main Windows UDP fallback and recovery (`c9bb311`, 2026-12-04)
+
+- Exact-main Windows x64 and Linux x86_64 prebuilt artifacts passed checksum and provenance verification. CI run [47243129395](https://github.com/ilovn/mini-tunnel/actions/runs/47243129395) and staging run [47245694703](https://github.com/ilovn/mini-tunnel/actions/runs/47245694703) succeeded; the release publish job was skipped. Neither endpoint built from source.
+- On the Windows VMware guest and Guangzhou VPS, an executable-scoped UDP block moved both peers from direct `QUIC/UDP` to authenticated `Relay/TLS` with reason `quality_threshold`. After removing the block, both passed direct probation and returned to `QUIC/UDP`. Baseline, blocked, and recovered bidirectional ping samples each passed 20/20 with 0% loss. The isolated Relay recorded zero pairing timeouts or handshake failures.
+- Windows tasks, firewall rules, routes, adapters, and test files were removed. The Windows default route and YunShu state were preserved. Guangzhou test routes/services/files were removed; production Coordinator/Relay PIDs, listeners, and default route remained unchanged. See the [detailed report](testing/windows-current-main-c9bb311-quality-fallback-2026-12.md).
+- This verifies one controlled UDP-block transition, not random QoS loss or an independent public NAT. The broader matrix remains incomplete.
+
 ### Current-main Windows VMware UDP fallback and recovery (`c87cae1`, 2026-12-04)
 
 - Exact-main Linux x86_64 and Windows x64 prebuilt artifacts from [CI run 47228019449](https://github.com/ilovn/mini-tunnel/actions/runs/47228019449) and [Release staging run 47231016364](https://github.com/ilovn/mini-tunnel/actions/runs/47231016364) passed checksum and provenance verification; staging did not publish a release. Neither endpoint built from source.
