@@ -11,7 +11,13 @@ from pathlib import Path
 from unittest.mock import patch
 
 import upgrade_peer
-from upgrade_peer import UpgradeConfig, UpgradeError, upgrade
+from upgrade_peer import (
+    UpgradeConfig,
+    UpgradeError,
+    _compare_semver,
+    _parse_semver_output,
+    upgrade,
+)
 
 
 class UpgradePeerTests(unittest.TestCase):
@@ -47,6 +53,10 @@ class UpgradePeerTests(unittest.TestCase):
         self.restart_failures: set[int] = set()
         self.fail_new_health = False
         self.interrupt_on_restart = False
+        self.installed_version = "0.3.0"
+        self.candidate_version = "0.3.0"
+        self.installed_build_id = "100"
+        self.candidate_build_id = "100"
 
         def runner(command: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
             del timeout
@@ -60,6 +70,20 @@ class UpgradePeerTests(unittest.TestCase):
                 if self.restarts in self.restart_failures:
                     return subprocess.CompletedProcess(command, 1, "", "restart failed")
                 return subprocess.CompletedProcess(command, 0, "", "")
+            if command[-1:] == ["--version"]:
+                version = (
+                    self.installed_version
+                    if command[-2] == str(self.target)
+                    else self.candidate_version
+                )
+                build_id = (
+                    self.installed_build_id
+                    if command[-2] == str(self.target)
+                    else self.candidate_build_id
+                )
+                return subprocess.CompletedProcess(
+                    command, 0, f"mini-tunnel {version}+run.{build_id}\n", ""
+                )
             if command[-1:] == ["--help"]:
                 return subprocess.CompletedProcess(command, 0, "help", "")
             if command[-3:-1] == ["status", "--url"]:
@@ -89,6 +113,8 @@ class UpgradePeerTests(unittest.TestCase):
         return upgrade(self.config, self.runner, sleep=lambda _delay: None)
 
     def test_success_installs_candidate_and_preserves_previous_binary(self) -> None:
+        self.installed_version = "0.3.0"
+        self.candidate_version = "0.3.0"
         backup = self.run_upgrade()
         self.assertEqual(self.target.read_text(encoding="ascii"), "new-binary")
         self.assertEqual(backup.read_text(encoding="ascii"), "old-binary")
@@ -98,6 +124,113 @@ class UpgradePeerTests(unittest.TestCase):
         user_commands = [command for command in self.commands if command[0] == "runuser"]
         self.assertTrue(user_commands)
         self.assertTrue(all(command[1:4] == ["-u", "mini-tunnel", "--"] for command in user_commands))
+
+    def test_refuses_downgrade_before_backup_or_restart(self) -> None:
+        self.installed_version = "0.3.1"
+        self.candidate_version = "0.3.0"
+        with self.assertRaisesRegex(
+            UpgradeError, r"refusing downgrade from 0.3.1\+run\.100 to 0.3.0\+run\.100"
+        ):
+            self.run_upgrade()
+        self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
+        self.assertEqual(self.restarts, 0)
+        self.assertFalse(self.backup_dir.exists())
+
+    def test_newer_version_is_accepted(self) -> None:
+        self.installed_version = "0.3.0"
+        self.candidate_version = "0.3.1"
+        self.run_upgrade()
+        self.assertEqual(self.target.read_text(encoding="ascii"), "new-binary")
+        self.assertEqual(self.restarts, 1)
+
+    def test_newer_build_of_same_semver_is_accepted(self) -> None:
+        self.installed_version = self.candidate_version = "0.3.1"
+        self.installed_build_id = "100"
+        self.candidate_build_id = "101"
+        self.run_upgrade()
+        self.assertEqual(self.target.read_text(encoding="ascii"), "new-binary")
+
+    def test_older_build_of_same_semver_is_refused_before_backup(self) -> None:
+        self.installed_version = self.candidate_version = "0.3.1"
+        self.installed_build_id = "101"
+        self.candidate_build_id = "100"
+        with self.assertRaisesRegex(UpgradeError, "refusing downgrade"):
+            self.run_upgrade()
+        self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
+        self.assertEqual(self.restarts, 0)
+        self.assertFalse(self.backup_dir.exists())
+
+    def test_equal_semver_without_orderable_build_ids_fails_closed(self) -> None:
+        self.installed_version = self.candidate_version = "0.3.1"
+        original = self.runner
+
+        def no_build_id(
+            command: list[str], *, timeout: float
+        ) -> subprocess.CompletedProcess[str]:
+            if command[-1:] == ["--version"]:
+                version = (
+                    self.installed_version
+                    if command[-2] == str(self.target)
+                    else self.candidate_version
+                )
+                return subprocess.CompletedProcess(command, 0, f"mini-tunnel {version}\n", "")
+            return original(command, timeout=timeout)
+
+        self.runner = no_build_id
+        with self.assertRaisesRegex(UpgradeError, "cannot establish build order"):
+            self.run_upgrade()
+        self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
+        self.assertEqual(self.restarts, 0)
+        self.assertFalse(self.backup_dir.exists())
+
+    def test_invalid_candidate_version_fails_closed_before_backup(self) -> None:
+        self.candidate_version = "0.3.0-01"
+        with self.assertRaisesRegex(UpgradeError, "candidate binary returned invalid version"):
+            self.run_upgrade()
+        self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
+        self.assertEqual(self.restarts, 0)
+        self.assertFalse(self.backup_dir.exists())
+
+    def test_invalid_installed_version_fails_closed_before_backup(self) -> None:
+        self.installed_version = "v0.3.0"
+        with self.assertRaisesRegex(UpgradeError, "installed binary returned invalid version"):
+            self.run_upgrade()
+        self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
+        self.assertEqual(self.restarts, 0)
+        self.assertFalse(self.backup_dir.exists())
+
+    def test_unavailable_candidate_version_fails_closed_before_backup(self) -> None:
+        original = self.runner
+
+        def unavailable_candidate(
+            command: list[str], *, timeout: float
+        ) -> subprocess.CompletedProcess[str]:
+            if command[-1:] == ["--version"] and command[-2] != str(self.target):
+                return subprocess.CompletedProcess(command, 1, "", "version unavailable")
+            return original(command, timeout=timeout)
+
+        self.runner = unavailable_candidate
+        with self.assertRaisesRegex(UpgradeError, "command failed"):
+            self.run_upgrade()
+        self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
+        self.assertEqual(self.restarts, 0)
+        self.assertFalse(self.backup_dir.exists())
+
+    def test_semver_prerelease_precedence(self) -> None:
+        def compare(candidate: str, installed: str) -> int:
+            return _compare_semver(
+                _parse_semver_output(f"mini-tunnel {candidate}"),
+                _parse_semver_output(f"mini-tunnel {installed}"),
+            )
+
+        self.assertLess(compare("1.0.0-0", "1.0.0-alpha"), 0)
+        self.assertLess(compare("1.0.0-alpha.1", "1.0.0-alpha.beta"), 0)
+        self.assertLess(compare("1.0.0-beta.2", "1.0.0-beta.11"), 0)
+        self.assertLess(compare("1.0.0-rc.1", "1.0.0"), 0)
+        self.assertEqual(compare("1.0.0+build.2", "1.0.0+build.1"), 0)
+        self.assertLess(compare("1.0.0-alpha", "1.0.0-alpha.1"), 0)
+        self.assertGreater(compare("99999999999999999999.0.0", "9.0.0"), 0)
+        self.assertGreater(compare("1.0.0-99999999999999999999", "1.0.0-9"), 0)
 
     def test_failed_health_check_restores_previous_binary(self) -> None:
         self.fail_new_health = True

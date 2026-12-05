@@ -60,7 +60,11 @@ const ICE_INITIAL_PATH_HEALTH_INTERVAL: Duration = Duration::from_secs(1);
 const DIRECT_PATH_PROMOTION_PROBATION: Duration = Duration::from_secs(31);
 
 #[derive(Debug, Parser)]
-#[command(name = "mini-tunnel", version, about = "A minimal peer-to-peer tunnel")]
+#[command(
+    name = "mini-tunnel",
+    version = env!("MINI_TUNNEL_CLI_VERSION"),
+    about = "A minimal peer-to-peer tunnel"
+)]
 struct Cli {
     /// Explicit root directory for device identity, memberships, and default Coordinator state.
     #[arg(long, global = true, env = "MINI_TUNNEL_STATE_DIR", value_name = "DIR")]

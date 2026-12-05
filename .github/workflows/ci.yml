@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  MINI_TUNNEL_BUILD_ID: ${{ github.run_id }}
+
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || 'automatic' }}
   # Push/PR runs replace stale checks. A manual recovery run gets a separate group

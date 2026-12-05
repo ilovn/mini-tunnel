@@ -7040,45 +7040,54 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("mini-tunnel-state-invalid-{}", Uuid::new_v4()));
         fs::create_dir_all(&dir).expect("create test directory");
-        let path = dir.join("coordinator.json");
-        fs::write(&path, b"not json").expect("write corrupt state");
+        let corrupt_path = dir.join("corrupt.json");
+        fs::write(&corrupt_path, b"not json").expect("write corrupt state");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
+            fs::set_permissions(&corrupt_path, fs::Permissions::from_mode(0o600))
                 .expect("set secure corrupt-state permissions");
         }
-        let error = match CoordinatorState::load(&path) {
+        let error = match CoordinatorState::load(&corrupt_path) {
             Ok(_) => panic!("corrupt state must not silently reset"),
             Err(error) => error,
         };
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+        let repeated_error = match CoordinatorState::load(&corrupt_path) {
+            Ok(_) => panic!("corrupt state must remain invalid after the failed load"),
+            Err(error) => error,
+        };
+        assert_eq!(repeated_error.kind(), io::ErrorKind::InvalidData);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::write(&path, br#"{"schema_version":1,"networks":[]}"#).expect("write valid state");
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o644))
+            let unsafe_path = dir.join("unsafe.json");
+            fs::write(&unsafe_path, br#"{"schema_version":1,"networks":[]}"#)
+                .expect("write state with unsafe permissions");
+            fs::set_permissions(&unsafe_path, fs::Permissions::from_mode(0o644))
                 .expect("make permissions unsafe");
-            let error = match CoordinatorState::load(&path) {
+            let error = match CoordinatorState::load(&unsafe_path) {
                 Ok(_) => panic!("unsafe permissions must be rejected"),
                 Err(error) => error,
             };
             assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
-            fs::remove_file(&path).expect("remove state file");
+            fs::remove_file(&unsafe_path).expect("remove state file");
+
+            let symlink_path = dir.join("symlink.json");
             let target = dir.join("target.json");
             fs::write(&target, br#"{"schema_version":1,"networks":[]}"#)
                 .expect("write symlink target");
-            std::os::unix::fs::symlink(&target, &path).expect("create state symlink");
-            let error = match CoordinatorState::load(&path) {
+            std::os::unix::fs::symlink(&target, &symlink_path).expect("create state symlink");
+            let error = match CoordinatorState::load(&symlink_path) {
                 Ok(_) => panic!("state symlink must be rejected"),
                 Err(error) => error,
             };
             assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
-            fs::remove_file(&path).expect("remove state symlink");
-            let lock_path = dir.join("coordinator.json.lock");
+            fs::remove_file(&symlink_path).expect("remove state symlink");
+            let lock_path = state_lock_path(&symlink_path).expect("state lock path");
             fs::remove_file(&lock_path).expect("remove state lock file");
             std::os::unix::fs::symlink(&target, &lock_path).expect("create lock symlink");
-            let error = match CoordinatorState::load(&path) {
+            let error = match CoordinatorState::load(&symlink_path) {
                 Ok(_) => panic!("state lock symlink must be rejected"),
                 Err(error) => error,
             };

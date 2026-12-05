@@ -55,6 +55,97 @@ class UpgradeConfig:
 Runner = Callable[..., subprocess.CompletedProcess]
 
 
+@dataclass(frozen=True)
+class SemanticVersion:
+    major: str
+    minor: str
+    patch: str
+    prerelease: tuple[str, ...] | None
+    build: tuple[str, ...] | None
+    value: str
+
+
+_SEMVER_OUTPUT = re.compile(
+    r"^mini-tunnel (?P<version>"
+    r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
+    r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
+    r")$"
+)
+
+
+def _parse_semver_output(output: str) -> SemanticVersion:
+    match = _SEMVER_OUTPUT.fullmatch(output.strip())
+    if match is None:
+        raise UpgradeError("binary returned an invalid mini-tunnel SemVer version")
+    value = match.group("version")
+    version_without_build, build_separator, build_text = value.partition("+")
+    core, separator, prerelease_text = version_without_build.partition("-")
+    major, minor, patch = core.split(".")
+    prerelease = tuple(prerelease_text.split(".")) if separator else None
+    build = tuple(build_text.split(".")) if build_separator else None
+    if prerelease and any(
+        identifier.isdigit() and len(identifier) > 1 and identifier.startswith("0")
+        for identifier in prerelease
+    ):
+        raise UpgradeError("binary returned an invalid mini-tunnel SemVer version")
+    return SemanticVersion(major, minor, patch, prerelease, build, value)
+
+
+def _compare_semver(candidate: SemanticVersion, installed: SemanticVersion) -> int:
+    candidate_core = (candidate.major, candidate.minor, candidate.patch)
+    installed_core = (installed.major, installed.minor, installed.patch)
+    for candidate_component, installed_component in zip(candidate_core, installed_core):
+        comparison = _compare_numeric_identifier(candidate_component, installed_component)
+        if comparison:
+            return comparison
+    if candidate.prerelease is None:
+        return 0 if installed.prerelease is None else 1
+    if installed.prerelease is None:
+        return -1
+    for candidate_id, installed_id in zip(candidate.prerelease, installed.prerelease):
+        candidate_numeric = candidate_id.isdigit()
+        installed_numeric = installed_id.isdigit()
+        if candidate_numeric and installed_numeric:
+            comparison = _compare_numeric_identifier(candidate_id, installed_id)
+            if comparison:
+                return comparison
+        elif candidate_numeric != installed_numeric:
+            return -1 if candidate_numeric else 1
+        elif candidate_id != installed_id:
+            return (candidate_id > installed_id) - (candidate_id < installed_id)
+    return (len(candidate.prerelease) > len(installed.prerelease)) - (
+        len(candidate.prerelease) < len(installed.prerelease)
+    )
+
+
+def _compare_numeric_identifier(left: str, right: str) -> int:
+    if len(left) != len(right):
+        return (len(left) > len(right)) - (len(left) < len(right))
+    return (left > right) - (left < right)
+
+
+def _workflow_run_id(version: SemanticVersion) -> str | None:
+    if version.build is None or len(version.build) != 2 or version.build[0] != "run":
+        return None
+    run_id = version.build[1]
+    if not re.fullmatch(r"(?:0|[1-9][0-9]*)", run_id):
+        return None
+    return run_id
+
+
+def _read_binary_version(path: Path, runner: Runner, *, label: str) -> SemanticVersion:
+    result = _checked(
+        runner,
+        ["runuser", "-u", "mini-tunnel", "--", str(path), "--version"],
+        timeout=5.0,
+    )
+    try:
+        return _parse_semver_output(result.stdout)
+    except UpgradeError as error:
+        raise UpgradeError(f"{label} binary returned invalid version output") from error
+
+
 def _run(command: Sequence[str], *, timeout: float = 15.0) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         list(command),
@@ -119,6 +210,25 @@ def _preflight(config: UpgradeConfig, runner: Runner) -> tuple[str, os.stat_resu
     _read_status_url(service_config)
     _checked(runner, ["systemctl", "is-active", "--quiet", config.service])
     _checked(runner, ["runuser", "-u", "mini-tunnel", "--", str(source), "--help"])
+    candidate_version = _read_binary_version(source, runner, label="candidate")
+    installed_version = _read_binary_version(target, runner, label="installed")
+    version_order = _compare_semver(candidate_version, installed_version)
+    if version_order < 0:
+        raise UpgradeError(
+            f"refusing downgrade from {installed_version.value} to {candidate_version.value}"
+        )
+    if version_order == 0:
+        candidate_run = _workflow_run_id(candidate_version)
+        installed_run = _workflow_run_id(installed_version)
+        if candidate_run is None or installed_run is None:
+            raise UpgradeError(
+                "cannot establish build order for equal SemVer versions; "
+                "install a newer SemVer version or use explicit manual recovery"
+            )
+        if _compare_numeric_identifier(candidate_run, installed_run) < 0:
+            raise UpgradeError(
+                f"refusing downgrade from {installed_version.value} to {candidate_version.value}"
+            )
     return _read_status_url(service_config), target_stat
 
 
