@@ -256,7 +256,44 @@ sudo systemctl reload nginx
 
 Then verify the public endpoint against the expected hostname and trust chain, and verify the backend locally using its CA and SAN as shown in the Monitoring section. Check `systemctl status` and `journalctl -u mini-tunnel-coordinator.service` (or the PostgreSQL unit) if the proxy reports TLS errors. Schedule renewal hooks to reload Nginx only after `nginx -t` succeeds.
 
-Enable either `mini-tunnel-coordinator.service` for a single-node JSON snapshot or `mini-tunnel-coordinator-postgres.service` for shared PostgreSQL state, not both. For JSON mode, continue protecting `/var/lib/mini-tunnel/coordinator-state.json`. For PostgreSQL mode, back up the database with `pg_dump`/PITR and periodically export a verified JSON recovery snapshot with `mini-tunnel coordinator export-state-from-postgres --output <path>`.
+Enable either `mini-tunnel-coordinator.service` for a single-node JSON snapshot or `mini-tunnel-coordinator-postgres.service` for shared PostgreSQL state, not both. For JSON mode, continue protecting `/var/lib/mini-tunnel/coordinator-state.json`. For PostgreSQL mode, use PostgreSQL physical/PITR backups for full database recovery and optionally enable the daily application-state snapshot below.
+
+### Optional PostgreSQL application-state backup timer
+
+This timer exports a consistent JSON snapshot through the Coordinator's PostgreSQL adapter, validates it with `verify-state`, writes a SHA-256 sidecar, and publishes the completed directory atomically. It runs as the `mini-tunnel` service user, inherits the protected `MINI_TUNNEL_COORDINATOR_DATABASE_URL` from `coordinator.env`, and keeps the newest 14 managed snapshots by default. It does not replace PostgreSQL physical/PITR backups.
+
+Install the helper and units from the repository checkout:
+
+```sh
+sudo install -d -o root -g root -m 0755 /usr/local/libexec/mini-tunnel
+sudo install -o root -g root -m 0644 deploy/systemd/backup-coordinator-postgres.py \
+  /usr/local/libexec/mini-tunnel/backup-coordinator-postgres.py
+sudo install -o root -g root -m 0644 deploy/systemd/mini-tunnel-coordinator-backup.service \
+  /etc/systemd/system/mini-tunnel-coordinator-backup.service
+sudo install -o root -g root -m 0644 deploy/systemd/mini-tunnel-coordinator-backup.timer \
+  /etc/systemd/system/mini-tunnel-coordinator-backup.timer
+sudo systemctl daemon-reload
+sudo systemctl start mini-tunnel-coordinator-backup.service
+sudo systemctl enable --now mini-tunnel-coordinator-backup.timer
+```
+
+The one-shot can also be run manually. Check `systemctl status` and its journal, then inspect `/var/lib/mini-tunnel/postgres-backups/`. Each published directory contains `coordinator-state.json` and `coordinator-state.json.sha256`; directories are mode `0700`, files are mode `0600`. Set `MINI_TUNNEL_BACKUP_KEEP` in the backup unit to change retention (1–1000). The unit is optional and should only be enabled for PostgreSQL Coordinator mode.
+
+To restore application state after losing the database, stop every PostgreSQL-backed Coordinator replica, create a new empty database, apply the current schema with the separate owner role, and import the snapshot with the restricted runtime role. Supply each URL to the command through the protected environment or a secret manager; the CLI does not accept database URLs as command-line options.
+
+```sh
+sudo -u mini-tunnel sha256sum --check \
+  /var/lib/mini-tunnel/postgres-backups/<backup>/coordinator-state.json.sha256
+sudo -u mini-tunnel /usr/local/bin/mini-tunnel coordinator verify-state \
+  --state-file /var/lib/mini-tunnel/postgres-backups/<backup>/coordinator-state.json
+# With the schema-owner URL loaded into the protected environment:
+/usr/local/bin/mini-tunnel coordinator migrate-postgres
+# After switching the protected environment to the restricted runtime role:
+/usr/local/bin/mini-tunnel coordinator import-state-to-postgres \
+  --state-file /var/lib/mini-tunnel/postgres-backups/<backup>/coordinator-state.json
+```
+
+Point all Coordinator replicas at the recovered database before restarting them. Import requires an empty migrated store. The logical snapshot contains durable networks, members, address assignments, candidates, and hashed admin/invite credentials; transient ICE credentials, Relay pairings, and rate-limit buckets are regenerated or expire. To roll back to JSON mode instead, stop all Coordinator replicas and use `restore-state` into a protected snapshot path; never run file and PostgreSQL modes as simultaneous writers.
 
 PostgreSQL stores short-lived ICE credentials and relay pairing metadata alongside durable network state. Restrict database access and protect database disks and backups accordingly; ICE passwords are ephemeral credentials, not long-term secrets.
 

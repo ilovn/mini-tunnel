@@ -1,0 +1,42 @@
+[Unit]
+Description=Create and verify a mini-tunnel PostgreSQL Coordinator state backup
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/mini-tunnel/coordinator.env
+
+[Service]
+Type=oneshot
+User=mini-tunnel
+Group=mini-tunnel
+EnvironmentFile=/etc/mini-tunnel/coordinator.env
+Environment=MINI_TUNNEL_BACKUP_DIR=/var/lib/mini-tunnel/postgres-backups
+Environment=MINI_TUNNEL_BACKUP_KEEP=14
+Environment=MINI_TUNNEL_BIN=/usr/local/bin/mini-tunnel
+UnsetEnvironment=MINI_TUNNEL_ADMIN_TOKEN MINI_TUNNEL_INVITE_TOKEN MINI_TUNNEL_COORDINATOR_STATE MINI_TUNNEL_COORDINATOR_TLS_CERT MINI_TUNNEL_COORDINATOR_TLS_KEY MINI_TUNNEL_COORDINATOR_TLS_RELOAD_INTERVAL_SECONDS MINI_TUNNEL_COORDINATOR_LISTEN MINI_TUNNEL_COORDINATOR_TRUSTED_PROXIES MINI_TUNNEL_RELAY_TICKET_KEY MINI_TUNNEL_RELAY_TICKET_KEY_FILE MINI_TUNNEL_RELAY_PREVIOUS_TICKET_KEY MINI_TUNNEL_RELAY_PREVIOUS_TICKET_KEY_FILE
+ExecStart=/usr/bin/python3 /usr/local/libexec/mini-tunnel/backup-coordinator-postgres.py
+TimeoutStartSec=10min
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+StateDirectory=mini-tunnel
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/mini-tunnel
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectKernelLogs=true
+ProtectHostname=true
+ProtectClock=true
+ProtectProc=invisible
+ProcSubset=pid
+LockPersonality=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+LimitNOFILE=1024

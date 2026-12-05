@@ -13,6 +13,8 @@ SERVER_UNITS = (
     "mini-tunnel-coordinator-postgres.service",
     "mini-tunnel-relay.service",
 )
+POSTGRES_BACKUP_SERVICE = "mini-tunnel-coordinator-backup.service"
+POSTGRES_BACKUP_TIMER = "mini-tunnel-coordinator-backup.timer"
 PEER_UNIT = "mini-tunnel-peer@.service"
 REQUIRED = {
     "User": "mini-tunnel",
@@ -100,6 +102,61 @@ def main() -> None:
         if values.get("Environment") != "MINI_TUNNEL_RELAY_TICKET_KEY_FILE=%d/relay-ticket-key":
             raise SystemExit(f"{unit}: relay signing key credential path must be configured")
         print(f"{unit}: sandbox settings verified")
+
+    backup_path = ROOT / "deploy" / "systemd" / POSTGRES_BACKUP_SERVICE
+    backup = read_service(backup_path)
+    backup_required = {
+        "Type": "oneshot",
+        "User": "mini-tunnel",
+        "Group": "mini-tunnel",
+        "EnvironmentFile": "/etc/mini-tunnel/coordinator.env",
+        "UMask": "0077",
+        "NoNewPrivileges": "true",
+        "ProtectHome": "true",
+        "ProtectSystem": "strict",
+        "StateDirectory": "mini-tunnel",
+        "StateDirectoryMode": "0700",
+        "ReadWritePaths": "/var/lib/mini-tunnel",
+        "RestrictAddressFamilies": "AF_UNIX AF_INET AF_INET6",
+        "UnsetEnvironment": "MINI_TUNNEL_ADMIN_TOKEN MINI_TUNNEL_INVITE_TOKEN MINI_TUNNEL_COORDINATOR_STATE MINI_TUNNEL_COORDINATOR_TLS_CERT MINI_TUNNEL_COORDINATOR_TLS_KEY MINI_TUNNEL_COORDINATOR_TLS_RELOAD_INTERVAL_SECONDS MINI_TUNNEL_COORDINATOR_LISTEN MINI_TUNNEL_COORDINATOR_TRUSTED_PROXIES MINI_TUNNEL_RELAY_TICKET_KEY MINI_TUNNEL_RELAY_TICKET_KEY_FILE MINI_TUNNEL_RELAY_PREVIOUS_TICKET_KEY MINI_TUNNEL_RELAY_PREVIOUS_TICKET_KEY_FILE",
+    }
+    missing = {
+        key: expected
+        for key, expected in backup_required.items()
+        if backup.get(key) != expected
+    }
+    if missing:
+        details = ", ".join(f"{key}={value!r}" for key, value in missing.items())
+        raise SystemExit(f"{POSTGRES_BACKUP_SERVICE}: missing or incorrect settings: {details}")
+    exec_start = backup.get("ExecStart", "")
+    if "/usr/bin/python3 /usr/local/libexec/mini-tunnel/backup-coordinator-postgres.py" != exec_start:
+        raise SystemExit(f"{POSTGRES_BACKUP_SERVICE}: unexpected backup executable")
+    if "/etc/mini-tunnel/coordinator.env" not in service_directives(
+        backup_path, "EnvironmentFile"
+    ):
+        raise SystemExit(f"{POSTGRES_BACKUP_SERVICE}: protected Coordinator environment is required")
+    backup_environment = service_directives(backup_path, "Environment")
+    for variable in (
+        "MINI_TUNNEL_BACKUP_DIR=/var/lib/mini-tunnel/postgres-backups",
+        "MINI_TUNNEL_BACKUP_KEEP=14",
+        "MINI_TUNNEL_BIN=/usr/local/bin/mini-tunnel",
+    ):
+        if variable not in backup_environment:
+            raise SystemExit(f"{POSTGRES_BACKUP_SERVICE}: missing {variable}")
+    print(f"{POSTGRES_BACKUP_SERVICE}: sandbox settings verified")
+
+    timer_path = ROOT / "deploy" / "systemd" / POSTGRES_BACKUP_TIMER
+    timer_text = timer_path.read_text(encoding="utf-8")
+    for directive in (
+        "OnCalendar=daily",
+        "RandomizedDelaySec=30m",
+        "Persistent=true",
+        f"Unit={POSTGRES_BACKUP_SERVICE}",
+        "WantedBy=timers.target",
+    ):
+        if directive not in timer_text:
+            raise SystemExit(f"{POSTGRES_BACKUP_TIMER}: missing {directive}")
+    print(f"{POSTGRES_BACKUP_TIMER}: daily persistent schedule verified")
 
     peer_path = ROOT / "deploy" / "systemd" / PEER_UNIT
     peer = read_service(peer_path)
@@ -190,18 +247,29 @@ def main() -> None:
     # systemd-analyze checks that ExecStart is executable. Use a standard, harmless binary in
     # the temporary copy while leaving the shipped unit and the static ExecStart checks intact.
     with tempfile.TemporaryDirectory(prefix="mini-tunnel-systemd-verify-") as directory:
-        temporary_unit = Path(directory) / PEER_UNIT
-        temporary_unit.write_text(
+        directory_path = Path(directory)
+        temporary_peer = directory_path / PEER_UNIT
+        temporary_peer.write_text(
             contents.replace("/usr/local/bin/mini-tunnel", "/usr/bin/true"),
             encoding="utf-8",
         )
+        temporary_backup_service = directory_path / POSTGRES_BACKUP_SERVICE
+        temporary_backup_service.write_text(backup_path.read_text(encoding="utf-8"), encoding="utf-8")
+        temporary_backup_timer = directory_path / POSTGRES_BACKUP_TIMER
+        temporary_backup_timer.write_text(timer_path.read_text(encoding="utf-8"), encoding="utf-8")
         subprocess.run(
-            [systemd_analyze, "verify", str(temporary_unit)],
+            [
+                systemd_analyze,
+                "verify",
+                str(temporary_peer),
+                str(temporary_backup_service),
+                str(temporary_backup_timer),
+            ],
             check=True,
-            cwd=ROOT,
+            cwd=directory_path,
             timeout=30,
         )
-    print(f"{PEER_UNIT}: systemd syntax verified")
+    print(f"{PEER_UNIT}, {POSTGRES_BACKUP_SERVICE}, {POSTGRES_BACKUP_TIMER}: systemd syntax verified")
 
 
 if __name__ == "__main__":

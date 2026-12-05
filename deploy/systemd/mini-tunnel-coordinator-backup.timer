@@ -1,0 +1,12 @@
+[Unit]
+Description=Daily mini-tunnel PostgreSQL Coordinator state backup
+
+[Timer]
+OnCalendar=daily
+RandomizedDelaySec=30m
+Persistent=true
+AccuracySec=1m
+Unit=mini-tunnel-coordinator-backup.service
+
+[Install]
+WantedBy=timers.target
