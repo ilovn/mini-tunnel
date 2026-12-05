@@ -125,13 +125,15 @@ def _compare_numeric_identifier(left: str, right: str) -> int:
     return (left > right) - (left < right)
 
 
-def _workflow_run_id(version: SemanticVersion) -> str | None:
-    if version.build is None or len(version.build) != 2 or version.build[0] != "run":
+def _source_commit(version: SemanticVersion) -> str | None:
+    if version.build is None:
         return None
-    run_id = version.build[1]
-    if not re.fullmatch(r"(?:0|[1-9][0-9]*)", run_id):
-        return None
-    return run_id
+    for index, identifier in enumerate(version.build[:-1]):
+        if identifier == "commit" and re.fullmatch(
+            r"(?:[0-9a-f]{40}|[0-9a-f]{64})", version.build[index + 1]
+        ):
+            return version.build[index + 1]
+    return None
 
 
 def _read_binary_version(path: Path, runner: Runner, *, label: str) -> SemanticVersion:
@@ -218,16 +220,17 @@ def _preflight(config: UpgradeConfig, runner: Runner) -> tuple[str, os.stat_resu
             f"refusing downgrade from {installed_version.value} to {candidate_version.value}"
         )
     if version_order == 0:
-        candidate_run = _workflow_run_id(candidate_version)
-        installed_run = _workflow_run_id(installed_version)
-        if candidate_run is None or installed_run is None:
+        candidate_commit = _source_commit(candidate_version)
+        installed_commit = _source_commit(installed_version)
+        if candidate_commit is None or installed_commit is None:
             raise UpgradeError(
-                "cannot establish build order for equal SemVer versions; "
+                "cannot establish source revision for equal SemVer versions; "
                 "install a newer SemVer version or use explicit manual recovery"
             )
-        if _compare_numeric_identifier(candidate_run, installed_run) < 0:
+        if candidate_commit != installed_commit:
             raise UpgradeError(
-                f"refusing downgrade from {installed_version.value} to {candidate_version.value}"
+                "refusing equal SemVer upgrade from a different source commit "
+                f"({installed_commit} to {candidate_commit}); bump the package SemVer"
             )
     return _read_status_url(service_config), target_stat
 

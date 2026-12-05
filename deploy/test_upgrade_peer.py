@@ -57,6 +57,8 @@ class UpgradePeerTests(unittest.TestCase):
         self.candidate_version = "0.3.0"
         self.installed_build_id = "100"
         self.candidate_build_id = "100"
+        self.installed_commit = "a" * 40
+        self.candidate_commit = "a" * 40
 
         def runner(command: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
             del timeout
@@ -81,8 +83,13 @@ class UpgradePeerTests(unittest.TestCase):
                     if command[-2] == str(self.target)
                     else self.candidate_build_id
                 )
+                commit = (
+                    self.installed_commit
+                    if command[-2] == str(self.target)
+                    else self.candidate_commit
+                )
                 return subprocess.CompletedProcess(
-                    command, 0, f"mini-tunnel {version}+run.{build_id}\n", ""
+                    command, 0, f"mini-tunnel {version}+run.{build_id}.commit.{commit}\n", ""
                 )
             if command[-1:] == ["--help"]:
                 return subprocess.CompletedProcess(command, 0, "help", "")
@@ -129,7 +136,7 @@ class UpgradePeerTests(unittest.TestCase):
         self.installed_version = "0.3.1"
         self.candidate_version = "0.3.0"
         with self.assertRaisesRegex(
-            UpgradeError, r"refusing downgrade from 0.3.1\+run\.100 to 0.3.0\+run\.100"
+            UpgradeError, r"refusing downgrade from 0.3.1\+run\.100\.commit\.a{40}"
         ):
             self.run_upgrade()
         self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
@@ -150,17 +157,26 @@ class UpgradePeerTests(unittest.TestCase):
         self.run_upgrade()
         self.assertEqual(self.target.read_text(encoding="ascii"), "new-binary")
 
-    def test_older_build_of_same_semver_is_refused_before_backup(self) -> None:
+    def test_higher_run_id_cannot_upgrade_from_a_different_source_commit(self) -> None:
         self.installed_version = self.candidate_version = "0.3.1"
-        self.installed_build_id = "101"
-        self.candidate_build_id = "100"
-        with self.assertRaisesRegex(UpgradeError, "refusing downgrade"):
+        self.installed_build_id = "100"
+        self.candidate_build_id = "200"
+        self.installed_commit = "a" * 40
+        self.candidate_commit = "b" * 40
+        with self.assertRaisesRegex(UpgradeError, "different source commit"):
             self.run_upgrade()
         self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
         self.assertEqual(self.restarts, 0)
         self.assertFalse(self.backup_dir.exists())
 
-    def test_equal_semver_without_orderable_build_ids_fails_closed(self) -> None:
+    def test_older_build_id_from_same_source_is_accepted(self) -> None:
+        self.installed_version = self.candidate_version = "0.3.1"
+        self.installed_build_id = "200"
+        self.candidate_build_id = "100"
+        self.run_upgrade()
+        self.assertEqual(self.target.read_text(encoding="ascii"), "new-binary")
+
+    def test_equal_semver_without_source_commits_fails_closed(self) -> None:
         self.installed_version = self.candidate_version = "0.3.1"
         original = self.runner
 
@@ -177,7 +193,32 @@ class UpgradePeerTests(unittest.TestCase):
             return original(command, timeout=timeout)
 
         self.runner = no_build_id
-        with self.assertRaisesRegex(UpgradeError, "cannot establish build order"):
+        with self.assertRaisesRegex(UpgradeError, "cannot establish source revision"):
+            self.run_upgrade()
+        self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
+        self.assertEqual(self.restarts, 0)
+        self.assertFalse(self.backup_dir.exists())
+
+    def test_equal_semver_with_malformed_source_commits_fails_closed(self) -> None:
+        self.installed_version = self.candidate_version = "0.3.1"
+        original = self.runner
+
+        def malformed_commit(
+            command: list[str], *, timeout: float
+        ) -> subprocess.CompletedProcess[str]:
+            if command[-1:] == ["--version"]:
+                version = (
+                    self.installed_version
+                    if command[-2] == str(self.target)
+                    else self.candidate_version
+                )
+                return subprocess.CompletedProcess(
+                    command, 0, f"mini-tunnel {version}+run.100.commit.not-a-sha\n", ""
+                )
+            return original(command, timeout=timeout)
+
+        self.runner = malformed_commit
+        with self.assertRaisesRegex(UpgradeError, "cannot establish source revision"):
             self.run_upgrade()
         self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
         self.assertEqual(self.restarts, 0)

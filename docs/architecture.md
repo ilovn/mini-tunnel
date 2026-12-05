@@ -137,7 +137,7 @@ TCP fallback 的帧格式：`u32_be frame_length | encrypted_packet`，最大 fr
 
 当前部署支持 Coordinator 与 TCP/UDP Relay 分开运行：Coordinator 使用 HTTPS REST，单机 JSON 快照或共享 PostgreSQL；Relay 使用独立 TCP 和 UDP 监听端口，不提供 STUN 服务。UDP Relay 转发由票据配对的内层加密 QUIC 数据报。Redis、区域 relay 调度和容器编排均未实现。运维模板与暴露边界见 `deploy/systemd/README.md`。
 
-服务端不可用影响：已建立 P2P 正常继续至租约到期；新 peer 发现和认证失败；既有 relay 会话按 ticket 租期继续或到期断开。Coordinator 做多副本和数据库备份；relay 故障需客户端切换备用区域。发布采用兼容的协议版本协商、先服务端后客户端的滚动升级；保留一个旧版本窗口。Linux peer 升级前按 SemVer 比较候选和当前二进制并拒绝降级；相同 SemVer 的 CI 构建还会比较嵌入的 GitHub run ID，缺失或较旧编号会被拒绝。紧急降级必须由运维人员显式恢复保留的备份；Coordinator/Relay 状态格式的降级迁移仍需独立设计。
+服务端不可用影响：已建立 P2P 正常继续至租约到期；新 peer 发现和认证失败；既有 relay 会话按 ticket 租期继续或到期断开。Coordinator 做多副本和数据库备份；relay 故障需客户端切换备用区域。发布采用兼容的协议版本协商、先服务端后客户端的滚动升级；保留一个旧版本窗口。Linux peer 升级前按 SemVer 比较候选和当前二进制并拒绝降级；相同 SemVer 的 CI 构建只有嵌入相同完整 source commit 才能互相升级，避免把较新的构建时间误当成源码安全顺序。紧急降级必须由运维人员显式恢复保留的备份；Coordinator/Relay 状态格式的降级迁移仍需独立设计。
 
 Mesh 将可靠 Relay 通道作为待命路径时，丢弃日志通过 `reason` 区分接收任务结束（`receive_task_finished`）和连续两次健康探测未通过（`consecutive_probe_misses`），同时记录路径、累计成功/失败探测数、连续漏探测数及 RTT，便于将对端关闭与探测退化分开诊断。该字段只改进可观测性，不改变重连或路径选择策略。
 

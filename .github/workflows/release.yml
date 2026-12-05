@@ -11,6 +11,7 @@ permissions:
 
 env:
   MINI_TUNNEL_BUILD_ID: ${{ github.run_id }}
+  MINI_TUNNEL_SOURCE_COMMIT: ${{ github.sha }}
 
 concurrency:
   group: release-${{ github.ref }}
