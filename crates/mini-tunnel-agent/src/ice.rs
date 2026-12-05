@@ -1344,8 +1344,9 @@ impl IceAgentDriver {
 
     /// Build an ICE connectivity-check session for one peer.
     ///
-    /// Candidate gathering remains the caller's responsibility; this constructor refuses empty
-    /// candidate sets so it cannot silently start an agent that has no viable path to check.
+    /// Candidate gathering remains the caller's responsibility. A remote candidate set may be
+    /// temporarily empty when the peer has published credentials but not candidates yet; ICE can
+    /// still authenticate an inbound check and learn a peer-reflexive address from its source.
     pub fn for_peer(
         local_credentials: &IceCredentials,
         remote_credentials: &IceCredentials,
@@ -1423,9 +1424,9 @@ impl IceAgentDriver {
                 "ICE credential generations must be greater than zero".to_owned(),
             ));
         }
-        if local_candidates.is_empty() || remote_candidates.is_empty() {
+        if local_candidates.is_empty() {
             return Err(IceDriverError::Agent(
-                "local and remote ICE candidates are required".to_owned(),
+                "at least one local ICE candidate is required".to_owned(),
             ));
         }
         let crypto = rtc_ice::crypto::default_provider()
@@ -2620,11 +2621,23 @@ mod tests {
     }
 
     #[test]
-    fn peer_session_allows_independent_generations_and_rejects_empty_candidates() {
+    fn peer_session_allows_empty_remote_candidates_but_requires_local_candidates() {
         let local = generate_ice_credentials(1).expect("local credentials");
         let mut remote = generate_ice_credentials(1).expect("remote credentials");
         let now = Instant::now();
         assert!(IceAgentDriver::for_peer(&local, &remote, &[], &[], true, now).is_err());
+        assert!(
+            IceAgentDriver::for_peer(
+                &local,
+                &remote,
+                &["127.0.0.1:41001".parse().unwrap()],
+                &[],
+                false,
+                now,
+            )
+            .is_ok(),
+            "a controlled receiver can wait for an authenticated peer-reflexive check"
+        );
         remote.generation = 2;
         assert!(
             IceAgentDriver::for_peer(
@@ -2649,6 +2662,140 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn controlled_receiver_routes_and_answers_checks_before_remote_candidates_arrive() {
+        let now = Instant::now();
+        let address_a: SocketAddr = "127.0.0.1:41011".parse().unwrap();
+        let address_b: SocketAddr = "127.0.0.1:41012".parse().unwrap();
+        let mapped_a: SocketAddr = "127.0.0.1:52011".parse().unwrap();
+        let credentials_a = generate_ice_credentials(1).expect("A signaling credentials");
+        let credentials_b = generate_ice_credentials(1).expect("B signaling credentials");
+        let mut driver_a = IceAgentDriver::for_peer(
+            &credentials_a,
+            &credentials_b,
+            &[address_a],
+            &[address_b],
+            true,
+            now,
+        )
+        .expect("construct controlling peer session");
+        let mut driver_b = IceAgentDriver::for_peer(
+            &credentials_b,
+            &credentials_a,
+            &[address_b],
+            &[],
+            false,
+            now,
+        )
+        .expect("construct controlled session before remote candidate publication");
+        let mut router = IceDatagramRouter::default();
+        let mut receiver = router
+            .register(credentials_b.ufrag.clone(), credentials_a.ufrag.clone(), 8)
+            .expect("register exact recipient/sender session before checks arrive");
+        let mut routed_checks = 0;
+        let mut b_transmits_to_mapped_peer = 0;
+
+        for _ in 0..250 {
+            let now = Instant::now();
+            driver_a.handle_timeout(now).expect("tick A");
+            driver_b.handle_timeout(now).expect("tick B");
+            for transmit in driver_a.poll_transmits() {
+                if crate::stun::ice_username(&transmit.message).is_some() {
+                    assert_eq!(transmit.transport.peer_addr, address_b);
+                    let username = crate::stun::ice_username(&transmit.message)
+                        .expect("outbound check carries ICE USERNAME");
+                    let (recipient, sender) = username
+                        .split_once(':')
+                        .expect("outbound check USERNAME has two ufrags");
+                    assert_eq!(
+                        ice_ufrag_fingerprint(recipient),
+                        ice_ufrag_fingerprint(&credentials_b.ufrag),
+                        "the receiver's ufrag must be the USERNAME recipient"
+                    );
+                    assert_eq!(
+                        ice_ufrag_fingerprint(sender),
+                        ice_ufrag_fingerprint(&credentials_a.ufrag),
+                        "the sender's ufrag must be the USERNAME sender"
+                    );
+                }
+                if router.route(IceDatagram {
+                    local_addr: address_b,
+                    peer_addr: mapped_a,
+                    payload: transmit.message.to_vec(),
+                }) {
+                    let datagram = receiver.try_recv().expect("route datagram to B");
+                    routed_checks +=
+                        usize::from(crate::stun::ice_username(&datagram.payload).is_some());
+                    assert!(
+                        driver_b
+                            .handle_datagram(
+                                now,
+                                datagram.peer_addr,
+                                transmit.transport.ecn,
+                                &datagram.payload,
+                            )
+                            .expect("controlled agent accepts routed check/response")
+                    );
+                }
+            }
+            for transmit in driver_b.poll_transmits() {
+                if transmit.transport.peer_addr == mapped_a {
+                    b_transmits_to_mapped_peer += 1;
+                    if crate::stun::ice_username(&transmit.message).is_some() {
+                        let transaction_id =
+                            crate::stun::binding_request_transaction_id(&transmit.message)
+                                .expect("B's triggered check has a transaction ID");
+                        router
+                            .register_ice_transaction(
+                                &credentials_b.ufrag,
+                                &credentials_a.ufrag,
+                                mapped_a,
+                                transaction_id,
+                                now,
+                            )
+                            .expect("register B's triggered transaction");
+                    }
+                    assert!(
+                        driver_a
+                            .handle_datagram(
+                                now,
+                                address_b,
+                                transmit.transport.ecn,
+                                &transmit.message,
+                            )
+                            .expect("A accepts authenticated response or triggered check")
+                    );
+                }
+            }
+            if driver_a.selected_pair().is_some() && driver_b.selected_pair().is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+
+        assert!(
+            routed_checks > 0,
+            "at least one check used the registered route"
+        );
+        assert!(
+            driver_b
+                .agent
+                .get_remote_candidates()
+                .iter()
+                .any(|candidate| {
+                    candidate.addr() == mapped_a
+                        && candidate.candidate_type() == IceCandidateType::PeerReflexive
+                }),
+            "B learns the actual source as a peer-reflexive candidate"
+        );
+        assert!(
+            driver_b.selected_pair().is_some(),
+            "B nominates its peer-reflexive pair; sent {b_transmits_to_mapped_peer} datagrams to A"
+        );
+        assert_eq!(driver_a.selected_pair(), Some((address_a, address_b)));
+        assert_eq!(driver_b.selected_pair(), Some((address_b, mapped_a)));
     }
 
     #[tokio::test]

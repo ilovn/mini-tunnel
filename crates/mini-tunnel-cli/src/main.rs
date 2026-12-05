@@ -3335,7 +3335,7 @@ async fn select_ice_peer_address_with_timeout(
     let remote = peer.ice_credentials.as_ref()?;
     let remote_candidates = udp_ice_candidates(&peer.candidates);
     let local_candidates = local.local_candidates.read().await.clone();
-    if remote_candidates.is_empty() || local_candidates.is_empty() {
+    if local_candidates.is_empty() {
         return None;
     }
     let (mut datagrams, registration) = match local.router.register_guarded(
@@ -3525,10 +3525,13 @@ async fn select_current_ice_peer_address(
     network_id: &str,
     expected_peer: &PeerInfo,
     identity: &mini_tunnel_agent::Identity,
+    check_timeout: Duration,
 ) -> Option<(SocketAddr, mini_tunnel_agent::ice::IceConsentMonitor)> {
     match refresh_peer_snapshot_for_ice(coordinator_url, network_id, expected_peer, identity).await
     {
-        Ok(current) => select_ice_peer_address(endpoint, &current, identity).await,
+        Ok(current) => {
+            select_ice_peer_address_with_timeout(endpoint, &current, identity, check_timeout).await
+        }
         Err(error) => {
             tracing::warn!(peer_id = %expected_peer.device_id, %error, "could not refresh peer credentials for ICE recovery");
             None
@@ -4167,36 +4170,31 @@ fn build_mesh_peer_connectors(
                 let network_id = network_id.clone();
                 let peer = peer.clone();
                 Box::pin(async move {
-                    let mut monitor = if !force_reliable {
-                        select_current_ice_peer_address(
+                    let direct_wait = mesh_reconnect_direct_wait(relay_endpoints, force_reliable);
+                    let accepted = if !force_reliable && endpoint.ice.is_some() {
+                        receive_ice_validated_reconnect_channel(
                             &endpoint,
                             &coordinator_url,
                             &network_id,
                             &peer,
-                            &identity,
+                            std::sync::Arc::clone(&identity),
+                            receiver,
+                            direct_wait,
                         )
                         .await
-                        .map(|(_, monitor)| monitor)
                     } else {
-                        None
+                        receive_reconnect_channel(
+                            receiver,
+                            force_reliable,
+                            direct_wait,
+                            |channel: &mini_tunnel_agent::PeerChannel| {
+                                matches!(channel.transport_name(), "TLS/TCP" | "Relay/TLS")
+                            },
+                        )
+                        .await
                     };
-                    if let Some(mut channel) = receive_reconnect_channel(
-                        receiver,
-                        force_reliable,
-                        mesh_reconnect_direct_wait(relay_endpoints, force_reliable),
-                        |channel: &mini_tunnel_agent::PeerChannel| {
-                            matches!(channel.transport_name(), "TLS/TCP" | "Relay/TLS")
-                        },
-                    )
-                    .await
-                    {
-                        if let Some(monitor) = monitor.take() {
-                            channel.set_ice_consent_monitor(monitor);
-                        }
+                    if let Some(channel) = accepted {
                         return Ok(channel);
-                    }
-                    if let Some(monitor) = monitor {
-                        monitor.stop().await;
                     }
                     if !force_reliable && let Some(relay) = relay_endpoints.udp {
                         match connect_peer_via_udp_relay(
@@ -4357,6 +4355,7 @@ fn build_mesh_peer_connectors(
                                 &network_id,
                                 &peer,
                                 &identity,
+                                direct_wait.min(ICE_INITIAL_CHECK_TIMEOUT),
                             )
                             .await
                             .map(|(_, monitor)| monitor);
@@ -4471,6 +4470,140 @@ where
     .await
     .ok()
     .flatten()
+}
+
+/// Keep the non-elected mesh receiver's ICE session live while waiting for the elected peer's
+/// authenticated QUIC channel. A single five-second checklist is insufficient when that peer is
+/// still publishing candidates or starts later; after timeout, its checks would otherwise arrive
+/// while this side waits with no registered ufrag pair.
+async fn receive_ice_validated_reconnect_channel(
+    endpoint: &TunnelEndpoint,
+    coordinator_url: &str,
+    network_id: &str,
+    expected_peer: &PeerInfo,
+    identity: std::sync::Arc<mini_tunnel_agent::Identity>,
+    receiver: std::sync::Arc<
+        tokio::sync::Mutex<tokio::sync::mpsc::Receiver<mini_tunnel_agent::PeerChannel>>,
+    >,
+    wait: Duration,
+) -> Option<mini_tunnel_agent::PeerChannel> {
+    let deadline = tokio::time::Instant::now() + wait;
+    let ice_endpoint = endpoint.clone();
+    let ice_coordinator_url = coordinator_url.to_owned();
+    let ice_network_id = network_id.to_owned();
+    let ice_peer = expected_peer.clone();
+    let ice_identity = identity;
+    let mut ice_task = tokio::spawn(async move {
+        let mut attempts = 0_u32;
+        loop {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return None;
+            }
+            if let Some(selection) = select_current_ice_peer_address(
+                &ice_endpoint,
+                &ice_coordinator_url,
+                &ice_network_id,
+                &ice_peer,
+                &ice_identity,
+                remaining.min(ICE_INITIAL_CHECK_TIMEOUT),
+            )
+            .await
+            {
+                return Some(selection);
+            }
+            attempts = attempts.saturating_add(1);
+            tracing::debug!(
+                peer_id = %ice_peer.device_id,
+                attempt = attempts,
+                "retrying receiver ICE checks while waiting for the elected mesh channel"
+            );
+            let delay = Duration::from_millis(250).min(remaining);
+            tokio::time::sleep(delay).await;
+        }
+    });
+
+    let mut ice_finished = false;
+    let mut nomination: Option<(SocketAddr, mini_tunnel_agent::ice::IceConsentMonitor)> = None;
+    let mut pending_udp: Option<mini_tunnel_agent::PeerChannel> = None;
+    loop {
+        if let (Some((nominated_remote, _)), Some(channel)) = (&nomination, &pending_udp)
+            && channel.remote_address() == *nominated_remote
+        {
+            let mut channel = pending_udp.take().expect("pending channel checked above");
+            let (_, monitor) = nomination.take().expect("nomination checked above");
+            channel.set_ice_consent_monitor(monitor);
+            ice_task.abort();
+            return Some(channel);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            ice_task.abort();
+            if let Some(channel) = pending_udp.take() {
+                channel.close_async().await;
+            }
+            if let Some((_, monitor)) = nomination.take() {
+                monitor.stop().await;
+            }
+            return None;
+        }
+
+        let mut accepted = receiver.lock().await;
+        tokio::select! {
+            result = &mut ice_task, if !ice_finished => {
+                ice_finished = true;
+                match result {
+                    Ok(Some(selected)) => {
+                        nomination = Some(selected);
+                    }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(peer_id = %expected_peer.device_id, %error, "receiver ICE retry task stopped unexpectedly"),
+                }
+            }
+            channel = accepted.recv() => {
+                let Some(mut channel) = channel else {
+                    ice_task.abort();
+                    if let Some(previous) = pending_udp.take() {
+                        previous.close_async().await;
+                    }
+                    if let Some((_, monitor)) = nomination.take() {
+                        monitor.stop().await;
+                    }
+                    return None;
+                };
+                if matches!(channel.transport_name(), "TLS/TCP" | "Relay/TLS") {
+                    ice_task.abort();
+                    if let Some(previous) = pending_udp.take() {
+                        previous.close_async().await;
+                    }
+                    if let Some((_, monitor)) = nomination.take() {
+                        monitor.stop().await;
+                    }
+                    return Some(channel);
+                }
+                if let Some((nominated_remote, monitor)) = nomination.take() {
+                    if channel.remote_address() == nominated_remote {
+                        channel.set_ice_consent_monitor(monitor);
+                        ice_task.abort();
+                        return Some(channel);
+                    }
+                    nomination = Some((nominated_remote, monitor));
+                }
+                if let Some(previous) = pending_udp.replace(channel) {
+                    previous.close_async().await;
+                }
+            }
+            _ = tokio::time::sleep_until(deadline) => {
+                ice_task.abort();
+                if let Some(channel) = pending_udp.take() {
+                    channel.close_async().await;
+                }
+                if let Some((_, monitor)) = nomination.take() {
+                    monitor.stop().await;
+                }
+                return None;
+            }
+        }
+    }
 }
 
 async fn discard_queued_reconnect_channels<T>(
@@ -10091,6 +10224,190 @@ mod tests {
     ) -> axum::Json<CandidateUpdateResponse> {
         requests.lock().await.push(request);
         axum::Json(CandidateUpdateResponse { accepted: true })
+    }
+
+    #[derive(Clone)]
+    struct IceMeshSnapshotState {
+        peers: std::sync::Arc<tokio::sync::RwLock<Vec<PeerInfo>>>,
+    }
+
+    async fn accept_ice_mesh_test_candidate(
+        State(_state): State<IceMeshSnapshotState>,
+        axum::Json(_request): axum::Json<CandidateUpdateRequest>,
+    ) -> axum::Json<CandidateUpdateResponse> {
+        axum::Json(CandidateUpdateResponse { accepted: true })
+    }
+
+    async fn provide_ice_mesh_test_snapshot(
+        State(state): State<IceMeshSnapshotState>,
+        axum::Json(_request): axum::Json<PeerListRequest>,
+    ) -> axum::Json<PeerListResponse> {
+        axum::Json(PeerListResponse {
+            peers: state.peers.read().await.clone(),
+        })
+    }
+
+    #[tokio::test]
+    async fn mesh_receiver_keeps_ice_registered_until_late_peer_candidates_arrive() {
+        let temp = std::env::temp_dir().join(format!(
+            "mini-tunnel-mesh-late-ice-peer-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let first = std::sync::Arc::new(
+            mini_tunnel_agent::Identity::load_or_create_at(temp.join("first/device.key"))
+                .expect("first identity"),
+        );
+        let second = std::sync::Arc::new(
+            mini_tunnel_agent::Identity::load_or_create_at(temp.join("second/device.key"))
+                .expect("second identity"),
+        );
+        let (identity_a, identity_b) = if first.device_id() < second.device_id() {
+            (first, second)
+        } else {
+            (second, first)
+        };
+
+        let peers = std::sync::Arc::new(tokio::sync::RwLock::new(Vec::new()));
+        let app_state = IceMeshSnapshotState {
+            peers: std::sync::Arc::clone(&peers),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock Coordinator");
+        let coordinator = listener.local_addr().expect("Coordinator address");
+        let app = Router::new()
+            .route(
+                "/v1/networks/late-peer-test/candidates",
+                axum::routing::post(accept_ice_mesh_test_candidate),
+            )
+            .route(
+                "/v1/networks/late-peer-test/peers",
+                axum::routing::post(provide_ice_mesh_test_snapshot),
+            )
+            .with_state(app_state);
+        let coordinator_task = tokio::spawn(async move { axum::serve(listener, app).await });
+        let coordinator_url = format!("http://{coordinator}");
+
+        let endpoint_b = create_tunnel_endpoint(
+            &identity_b,
+            "127.0.0.1:0".parse().unwrap(),
+            Vec::new(),
+            true,
+            &[],
+            "late-peer-test",
+            &coordinator_url,
+        )
+        .await
+        .expect("create waiting ICE endpoint B");
+        let endpoint_a = create_tunnel_endpoint(
+            &identity_a,
+            "127.0.0.1:0".parse().unwrap(),
+            Vec::new(),
+            true,
+            &[],
+            "late-peer-test",
+            &coordinator_url,
+        )
+        .await
+        .expect("create elected ICE endpoint A");
+        let endpoint_a_ice = endpoint_a.ice.as_ref().expect("A ICE state");
+        let endpoint_b_ice = endpoint_b.ice.as_ref().expect("B ICE state");
+        let peer_a = PeerInfo {
+            device_id: identity_a.device_id(),
+            assigned_ipv4: "10.72.0.1".to_owned(),
+            public_key: identity_a.public_key_encoded(),
+            // A has signed credentials but its candidate snapshot has not arrived yet.
+            candidates: Vec::new(),
+            ice_credentials: Some(endpoint_a_ice.credentials.clone()),
+        };
+        let peer_b = PeerInfo {
+            device_id: identity_b.device_id(),
+            assigned_ipv4: "10.72.0.2".to_owned(),
+            public_key: identity_b.public_key_encoded(),
+            candidates: endpoint_b_ice
+                .local_candidates
+                .read()
+                .await
+                .iter()
+                .map(|candidate| candidate.address.to_string())
+                .collect(),
+            ice_credentials: Some(endpoint_b_ice.credentials.clone()),
+        };
+        *peers.write().await = vec![peer_a.clone()];
+
+        let (accepted_tx, accepted_rx) = tokio::sync::mpsc::channel(2);
+        let receiver = std::sync::Arc::new(tokio::sync::Mutex::new(accepted_rx));
+        let waiting_endpoint = endpoint_b.clone();
+        let waiting_peer = peer_a.clone();
+        let waiting_identity = std::sync::Arc::clone(&identity_b);
+        let waiting_url = coordinator_url.clone();
+        let receiver_task = tokio::spawn(async move {
+            receive_ice_validated_reconnect_channel(
+                &waiting_endpoint,
+                &waiting_url,
+                "late-peer-test",
+                &waiting_peer,
+                waiting_identity,
+                receiver,
+                Duration::from_secs(12),
+            )
+            .await
+        });
+
+        // Let the non-elected side register its exact ufrag pair before A starts its checklist.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let accepting_endpoint = endpoint_b.endpoint.clone();
+        let accepting_identity = std::sync::Arc::clone(&identity_b);
+        let accepting_peer_id = identity_a.device_id();
+        let accepting_peer_key = identity_a.public_key();
+        let accept_task = tokio::spawn(async move {
+            mini_tunnel_agent::accept_peer(
+                &accepting_endpoint,
+                "late-peer-test",
+                &accepting_identity,
+                &accepting_peer_id,
+                accepting_peer_key,
+            )
+            .await
+            .expect("accept elected peer channel")
+        });
+        let (remote_a, monitor_a) = select_ice_peer_address(&endpoint_a, &peer_b, &identity_a)
+            .await
+            .expect("A nominates using B's candidates while B's snapshot of A is empty");
+        let mut channel_a = mini_tunnel_agent::connect_peer(
+            &endpoint_a.endpoint,
+            remote_a,
+            "late-peer-test",
+            &identity_a,
+            &identity_b.device_id(),
+            identity_b.public_key(),
+        )
+        .await
+        .expect("connect over nominated address");
+        channel_a.set_ice_consent_monitor(monitor_a);
+        let channel_b = tokio::time::timeout(Duration::from_secs(2), accept_task)
+            .await
+            .expect("accept QUIC channel promptly")
+            .expect("join accept task");
+        accepted_tx
+            .send(channel_b)
+            .await
+            .expect("dispatch accepted QUIC channel to receiver connector");
+        let channel_b = tokio::time::timeout(Duration::from_secs(2), receiver_task)
+            .await
+            .expect("receiver keeps checklist live and returns the accepted channel")
+            .expect("join receiver connector")
+            .expect("receiver validates a nominated channel");
+
+        assert_eq!(channel_a.transport_name(), "QUIC/UDP");
+        assert_eq!(channel_b.transport_name(), "QUIC/UDP");
+        assert!(channel_b.has_ice_consent_monitor());
+        channel_a.close_async().await;
+        channel_b.close_async().await;
+        endpoint_a.endpoint.close(0_u32.into(), b"test complete");
+        endpoint_b.endpoint.close(0_u32.into(), b"test complete");
+        coordinator_task.abort();
+        std::fs::remove_dir_all(temp).expect("remove test identities");
     }
 
     fn spawn_stun_mapping_responder(
