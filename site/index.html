@@ -194,6 +194,14 @@
                   <option value="windows">Windows · Service Control Manager</option></select
                 ><small id="platform-help">需要 systemd 247+ 和 TUN 设备</small></label
               >
+              <label class="field full hidden" id="windows-firewall-option">
+                <span>Windows UDP 直连</span>
+                <span class="check-row">
+                  <input id="enableDirectUdpFirewallRule" type="checkbox" checked />
+                  <span>为 mini-tunnel 添加应用级 UDP 入站规则</span>
+                </span>
+                <small>仅允许已验签的 mini-tunnel.exe 接收 UDP，用于 NAT 直连；取消后仍可通过 Relay 组网，但部分网络无法直连。</small>
+              </label>
               <label class="field"
                 ><span>处理器架构</span
                 ><select id="arch">

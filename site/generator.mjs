@@ -123,6 +123,11 @@ export function validateConfig(config) {
     errors.networkId = "请输入有效的网络 UUID";
   if (!INSTANCE.test(config.instance || ""))
     errors.instance = "实例名仅允许字母、数字、下划线和短横线，最长 48 位";
+  if (
+    config.enableDirectUdpFirewallRule !== undefined &&
+    typeof config.enableDirectUdpFirewallRule !== "boolean"
+  )
+    errors.enableDirectUdpFirewallRule = "Windows UDP 防火墙规则选项无效";
   if (!["ubuntu", "systemd", "macos", "windows"].includes(config.platform))
     errors.platform = "请选择支持的目标平台";
   if (!["auto", "x86_64", "aarch64"].includes(config.arch))
@@ -284,6 +289,7 @@ function generateWindowsScript(config) {
     udpRelayServer: config.udpRelayServer || "",
     coordinatorCa: config.coordinatorCa || "",
     githubMirrorPrefix: config.githubMirrorPrefix || "",
+    enableDirectUdpFirewallRule: config.enableDirectUdpFirewallRule !== false,
   };
   const settingsJson = JSON.stringify(settings).replaceAll("'", "''");
   return `# mini-tunnel Windows Service Control Manager peer installer.
@@ -292,12 +298,15 @@ param(
   [switch]$Restart,
   [switch]$Uninstall,
   [switch]$RemoveState,
+  [switch]$DisableDirectUdpFirewallRule,
   [string]$WintunArchivePath
 )
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $Setup = ConvertFrom-Json -InputObject '${settingsJson}'
 $ServiceName = "mini-tunnel-peer-$($Setup.instance)"
+$FirewallRuleName = "mini-tunnel-$($Setup.instance)-udp"
+$FirewallRuleGroup = 'mini-tunnel'
 $InstallDir = Join-Path $env:ProgramFiles "mini-tunnel\\$($Setup.instance)"
 $StateDir = Join-Path $env:ProgramData "mini-tunnel\\$($Setup.instance)"
 $ConfigPath = Join-Path $StateDir 'service.json'
@@ -411,14 +420,57 @@ function Show-ServiceStatus {
   catch { Write-Warning "Peer status endpoint is unavailable. Read $LogPath." }
 }
 
+function Get-OwnedDirectUdpFirewallRules {
+  $rules = @(Get-NetFirewallRule -PolicyStore PersistentStore -Name $FirewallRuleName -ErrorAction SilentlyContinue)
+  foreach ($rule in $rules) {
+    $application = $rule | Get-NetFirewallApplicationFilter
+    $ports = $rule | Get-NetFirewallPortFilter
+    if (
+      $rule.Group -ne $FirewallRuleGroup -or
+      $rule.Direction -ne 'Inbound' -or
+      $rule.Action -ne 'Allow' -or
+      $rule.Enabled -ne 'True' -or
+      $rule.Profile -ne 'Any' -or
+      $application.Program -ine $BinaryPath -or
+      $ports.Protocol -notin @('UDP', '17') -or
+      $ports.LocalPort -ne 'Any' -or
+      $ports.RemotePort -ne 'Any'
+    ) {
+      throw 'A local firewall rule using this instance name no longer matches mini-tunnel; refusing to remove or change it.'
+    }
+  }
+  return $rules
+}
+
+function Add-DirectUdpFirewallRule {
+  if (-not $Setup.enableDirectUdpFirewallRule -or $DisableDirectUdpFirewallRule) {
+    Write-Host 'Direct UDP firewall rule disabled; relay fallback remains available.'
+    return $false
+  }
+  $existing = @(Get-NetFirewallRule -Name $FirewallRuleName -ErrorAction SilentlyContinue)
+  if ($existing.Count -gt 0) {
+    throw 'A firewall rule already uses this instance name; inspect it before retrying.'
+  }
+  New-NetFirewallRule -PolicyStore PersistentStore -Name $FirewallRuleName -DisplayName "mini-tunnel peer ($($Setup.instance)) direct UDP" -Group $FirewallRuleGroup -Description 'Managed by mini-tunnel setup for direct UDP peer transport.' -Program $BinaryPath -Direction Inbound -Protocol UDP -Action Allow -Profile Any -Enabled True | Out-Null
+  return $true
+}
+
+function Remove-DirectUdpFirewallRule {
+  $rules = @(Get-OwnedDirectUdpFirewallRules)
+  foreach ($rule in $rules) { Remove-NetFirewallRule -InputObject $rule -ErrorAction Stop }
+  return $rules.Count
+}
+
 function Remove-PeerService {
   Assert-Administrator
+  [void](Get-OwnedDirectUdpFirewallRules)
   $service = Get-Service -Name $ServiceName -ErrorAction SilentlyContinue
   if ($service) {
     if ($service.Status -ne 'Stopped') { Stop-Service -Name $ServiceName -Force; $service.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(30)) }
     & sc.exe delete $ServiceName | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Windows could not remove the peer service.' }
   }
+  $removedFirewallRules = Remove-DirectUdpFirewallRule
   if (Test-Path -LiteralPath $InstallDir) { Remove-Item -LiteralPath $InstallDir -Recurse -Force }
   if ($RemoveState -and (Test-Path -LiteralPath $StateDir)) {
     Write-Warning 'Removing local identity and state. Revoke this device in the Coordinator first.'
@@ -426,6 +478,7 @@ function Remove-PeerService {
   }
   if ($RemoveState) { Write-Host "Removed $ServiceName and its local state." }
   else { Write-Host "Removed $ServiceName and its binary; identity/state remain at $StateDir." }
+  if ($removedFirewallRules -gt 0) { Write-Host 'Removed the matching mini-tunnel direct UDP firewall rule.' }
 }
 
 if ($Status) { Show-ServiceStatus; exit 0 }
@@ -454,6 +507,7 @@ $TempDir = Join-Path ([IO.Path]::GetTempPath()) ("mini-tunnel-setup-" + [guid]::
 $TokenPath = Join-Path $TempDir 'invite.token'
 $CreatedState = -not (Test-Path -LiteralPath $StateDir)
 $ServiceCreated = $false
+$DirectUdpFirewallRuleCreated = $false
 try {
   New-Item -ItemType Directory -Path $TempDir | Out-Null
   Set-PrivateDirectoryAcl $TempDir
@@ -558,6 +612,7 @@ try {
   $serviceConfig = @{ arguments = $arguments; log_file = $LogPath; status_listen = $StatusListen; coordinator_ca = $caPath }
   [IO.File]::WriteAllText($ConfigPath, ($serviceConfig | ConvertTo-Json -Depth 4 -Compress), [Text.UTF8Encoding]::new($false))
   Set-PrivateDirectoryAcl $StateDir
+  $DirectUdpFirewallRuleCreated = Add-DirectUdpFirewallRule
   $imagePath = '"' + $BinaryPath + '" windows-service-host --service-name ' + $ServiceName + ' --config "' + $ConfigPath + '"'
   New-Service -Name $ServiceName -DisplayName "mini-tunnel peer ($($Setup.instance))" -Description 'Authenticated mini-tunnel peer mesh' -BinaryPathName $imagePath -StartupType Automatic | Out-Null
   $ServiceCreated = $true
@@ -566,20 +621,26 @@ try {
   Start-Service -Name $ServiceName
   Wait-PeerReady
   Write-Host "Installed and started $ServiceName ($Architecture)."
+  if ($DirectUdpFirewallRuleCreated) { Write-Host 'Direct UDP: enabled for this mini-tunnel executable.' }
   Write-Host "Status:   .\\mini-tunnel-$($Setup.instance).ps1 -Status"
   Write-Host "Restart:  .\\mini-tunnel-$($Setup.instance).ps1 -Restart"
   Write-Host "Uninstall: .\\mini-tunnel-$($Setup.instance).ps1 -Uninstall"
   Write-Host "Logs:     $LogPath"
 } catch {
+  $installationError = $_
   if ($ServiceCreated) {
     Stop-Service -Name $ServiceName -Force -ErrorAction SilentlyContinue
     & sc.exe delete $ServiceName | Out-Null
+  }
+  if ($DirectUdpFirewallRuleCreated) {
+    try { Remove-DirectUdpFirewallRule | Out-Null }
+    catch { Write-Warning 'The installer could not remove its direct UDP firewall rule during rollback; inspect the exact mini-tunnel rule before retrying.' }
   }
   if (Test-Path -LiteralPath $InstallDir) { Remove-Item -LiteralPath $InstallDir -Recurse -Force -ErrorAction SilentlyContinue }
   if ($CreatedState -and -not (Test-Path -LiteralPath (Join-Path $StateDir 'install.json'))) {
     Remove-Item -LiteralPath $StateDir -Recurse -Force -ErrorAction SilentlyContinue
   }
-  throw
+  throw $installationError
 } finally {
   if (Test-Path -LiteralPath $TempDir) { Remove-Item -LiteralPath $TempDir -Recurse -Force -ErrorAction SilentlyContinue }
 }

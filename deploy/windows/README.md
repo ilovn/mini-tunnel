@@ -18,6 +18,8 @@ Choose **Windows · Service Control Manager** in the setup site. Review the gene
 
 The installer creates one service per instance, starts it, and waits for its loopback status endpoint. Its service recovery policy restarts after failures with bounded delays. Service logs are written to `%ProgramData%\mini-tunnel\<instance>\service.log`. At service startup, a log larger than 5 MiB is moved to `service.log.1`, replacing the previous rotated file. Program files are under `%ProgramFiles%\mini-tunnel\<instance>`; private device identity and configuration are under `%ProgramData%\mini-tunnel\<instance>` and are restricted to SYSTEM and Administrators.
 
+For direct NAT traversal, the generated installer adds a local Windows Defender Firewall rule for **inbound UDP from the installed `mini-tunnel.exe` only**. The rule applies to all network profiles and UDP ports because the peer binds its transport dynamically; it does not add an inbound TCP rule or allow other programs. Direct UDP is enabled by default in the setup site. Uncheck the Windows UDP option before generating the script, or pass `-DisableDirectUdpFirewallRule` when running it, to leave firewall policy unchanged and use the configured Relay fallback. Failed-install rollback removes the rule only if this invocation created it. Uninstall removes only the instance-named persistent rule whose application, protocol, direction, profile, group, and action still match mini-tunnel. If an administrator has changed that rule, the installer refuses to remove it; inspect and resolve it manually.
+
 For an installer named `mini-tunnel-windows-office.ps1`:
 
 ```powershell
@@ -33,5 +35,5 @@ Uninstall preserves the enrolled identity by default so that reinstall and rollb
 
 - Installer and service configuration are beta until native Windows CI and live Windows SCM acceptance complete.
 - The setup wizard verifies release provenance, but does not provide Authenticode signing or automatic binary upgrades.
-- Status is loopback-only. Windows Firewall rules are not added automatically.
+- Status is loopback-only. The managed firewall exception is application-scoped, but permits that executable to receive UDP on any local port and profile; use the disable switch where local policy forbids it.
 - If installation fails after successful enrollment, the identity remains on disk for a safe retry. A failed, incomplete first enrollment is removed during rollback.

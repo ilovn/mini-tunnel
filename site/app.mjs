@@ -25,6 +25,7 @@ const ids = [
 ];
 const config = () => ({
   ...Object.fromEntries(ids.map((id) => [id, $(id).value.trim()])),
+  enableDirectUdpFirewallRule: $("enableDirectUdpFirewallRule").checked,
   coordinatorMode: document.querySelector(
     'input[name="coordinatorMode"]:checked',
   ).value,
@@ -45,8 +46,9 @@ const updatePreview = () => {
   $("platform-help").textContent = isMacOS
     ? "需要 macOS、管理员权限和 TUN 支持"
     : isWindows
-      ? "需要 Windows 10+、管理员 PowerShell 和 Wintun"
+      ? "需要 Windows 10+、管理员 PowerShell 和 Wintun；默认配置应用级 UDP 入站规则"
       : "需要 systemd 247+ 和 TUN 设备";
+  $("windows-firewall-option").classList.toggle("hidden", !isWindows);
   $("coordinatorCa").placeholder = isWindows
     ? "可选，例如 C:\\mini-tunnel\\coordinator-ca.pem"
     : "可选，例如 /etc/mini-tunnel/coordinator-ca.pem";
@@ -66,7 +68,7 @@ const updatePreview = () => {
   $("result-prerequisites").textContent = isMacOS
     ? "运行前请检查脚本。目标 Mac 需安装 git、支持 attestation verify 的 GitHub CLI（gh）、curl、Python 3、tar 和 gzip，并需管理员权限。"
     : isWindows
-      ? "需要管理员 PowerShell 5.1+、支持 attestation verify 的 GitHub CLI（gh），并能访问 GitHub API 与 Wintun 官方下载站。脚本不安装编译器或 Rust。"
+      ? "需要管理员 PowerShell 5.1+、支持 attestation verify 的 GitHub CLI（gh），并能访问 GitHub API 与 Wintun 官方下载站。默认添加仅适用于 mini-tunnel.exe 的 UDP 入站规则；可取消上方选项或运行脚本时加 -DisableDirectUdpFirewallRule。"
       : "运行前请检查脚本。目标 Linux 需安装 git、支持 attestation verify 的 GitHub CLI（gh）、curl、Python 3、tar 和 gzip，并启用 systemd 与 TUN。";
   const documentation = $("platform-doc-link");
   documentation.href = isMacOS

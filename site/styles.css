@@ -411,6 +411,20 @@ legend,
   outline: none;
   transition: 0.16s;
 }
+.check-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  color: #28352e;
+  font-size: 12px;
+}
+.field .check-row input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--green);
+}
 .field input:focus,
 .field select:focus {
   border-color: #66a27d;

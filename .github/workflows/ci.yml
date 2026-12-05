@@ -241,6 +241,7 @@ jobs:
           $parseErrors = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile($installer, [ref]$tokens, [ref]$parseErrors)
           if ($parseErrors.Count -gt 0) { $parseErrors | Format-List | Out-String | Write-Error }
+          & (Join-Path $env:GITHUB_WORKSPACE 'site/test-windows-firewall.ps1') -InstallerPath $installer
 
       - name: Check systemd service sandbox settings
         if: runner.os == 'Linux'

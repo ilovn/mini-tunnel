@@ -63,6 +63,34 @@ const windows = { ...base, platform: "windows", arch: "auto" };
 assert.deepEqual(validateConfig(windows), {});
 const windowsScript = generateScript(windows);
 assert.match(windowsScript, /Windows Service Control Manager/);
+assert.match(windowsScript, /"enableDirectUdpFirewallRule":true/);
+assert.match(windowsScript, /DisableDirectUdpFirewallRule/);
+assert.match(windowsScript, /Get-NetFirewallRule -PolicyStore PersistentStore/);
+assert.match(windowsScript, /Get-NetFirewallApplicationFilter/);
+assert.match(windowsScript, /Get-NetFirewallPortFilter/);
+assert.match(windowsScript, /-Program \$BinaryPath -Direction Inbound -Protocol UDP -Action Allow -Profile Any/);
+assert.match(windowsScript, /Remove-NetFirewallRule -InputObject \$rule/);
+assert.match(windowsScript, /if \(\$DirectUdpFirewallRuleCreated\)/);
+const installRollback = windowsScript.slice(windowsScript.indexOf("} catch {"));
+assert.match(
+  installRollback,
+  /if \(\$DirectUdpFirewallRuleCreated\) \{\s*try \{ Remove-DirectUdpFirewallRule/,
+);
+assert.match(windowsScript, /if \(\$Uninstall\) \{ Remove-PeerService; exit 0 \}/);
+assert.ok(
+  windowsScript.indexOf("$DirectUdpFirewallRuleCreated = Add-DirectUdpFirewallRule") <
+    windowsScript.indexOf("Start-Service -Name $ServiceName"),
+);
+const windowsWithoutFirewall = generateScript({
+  ...windows,
+  enableDirectUdpFirewallRule: false,
+});
+assert.match(windowsWithoutFirewall, /"enableDirectUdpFirewallRule":false/);
+assert.match(windowsWithoutFirewall, /if \(-not \$Setup\.enableDirectUdpFirewallRule -or \$DisableDirectUdpFirewallRule\)/);
+assert.ok(
+  validateConfig({ ...windows, enableDirectUdpFirewallRule: "true" })
+    .enableDirectUdpFirewallRule,
+);
 assert.match(windowsScript, /Set-PrivateDirectoryAcl \$TempDir/);
 assert.match(windowsScript, /gh attestation verify/);
 assert.match(windowsScript, /windows-service-host --help/);
@@ -179,4 +207,6 @@ for (const archive of [
 }
 assert.match(siteHtml, /Windows · Service Control Manager/);
 assert.match(siteHtml, /Beta · 待新版发行/);
+assert.match(siteHtml, /id="windows-firewall-option"/);
+assert.match(siteHtml, /id="enableDirectUdpFirewallRule" type="checkbox" checked/);
 console.log("site generator tests passed");
