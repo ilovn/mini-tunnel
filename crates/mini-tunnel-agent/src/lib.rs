@@ -60,6 +60,8 @@ pub enum IdentityError {
     InvalidFrame,
     #[error("candidate path probe timed out")]
     CandidateProbeTimeout,
+    #[error("UDP relay ticket expired")]
+    RelayTicketExpired,
     #[error("peer transport failed: {0}")]
     Transport(String),
 }

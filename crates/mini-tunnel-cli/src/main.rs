@@ -3684,6 +3684,7 @@ where
 const RELIABLE_RELAY_RACE_DELAY: Duration = Duration::from_millis(250);
 const DIRECT_RELAY_RACE_DELAY: Duration = Duration::from_secs(5);
 const UDP_RELAY_RECOVERY_DIAL_TIMEOUT: Duration = Duration::from_secs(55);
+const UDP_RELAY_TICKET_REFRESH_DEADLINE: Duration = Duration::from_secs(100);
 
 fn recovery_candidate_dial_timeout(try_udp_relay: bool, udp_relay_configured: bool) -> Duration {
     if try_udp_relay && udp_relay_configured {
@@ -5543,25 +5544,64 @@ async fn connect_peer_via_udp_relay(
     identity: &mini_tunnel_agent::Identity,
     peer: &PeerInfo,
 ) -> Result<mini_tunnel_agent::PeerChannel, mini_tunnel_agent::IdentityError> {
-    let ticket = request_peer_relay_ticket(coordinator_url, network_id, identity, peer).await?;
-    if ticket.session_id == [0; 16] {
-        return Err(mini_tunnel_agent::IdentityError::Transport(
-            "Coordinator does not expose UDP relay session IDs; use TCP relay or upgrade it"
-                .to_owned(),
-        ));
-    }
     let peer_key = decode_peer_key(&peer.public_key)
         .map_err(|_| mini_tunnel_agent::IdentityError::UnauthorizedPeer)?;
-    mini_tunnel_agent::connect_udp_relay_peer(
-        relay,
-        &ticket.ticket,
-        ticket.session_id,
-        network_id,
-        identity,
-        &peer.device_id,
-        peer_key,
+    tokio::time::timeout(
+        UDP_RELAY_TICKET_REFRESH_DEADLINE,
+        retry_expired_udp_relay_ticket_once(
+            move || request_peer_relay_ticket(coordinator_url, network_id, identity, peer),
+            move |ticket| async move {
+                if ticket.session_id == [0; 16] {
+                    return Err(mini_tunnel_agent::IdentityError::Transport(
+                        "Coordinator does not expose UDP relay session IDs; use TCP relay or upgrade it"
+                            .to_owned(),
+                    ));
+                }
+                mini_tunnel_agent::connect_udp_relay_peer(
+                    relay,
+                    &ticket.ticket,
+                    ticket.session_id,
+                    network_id,
+                    identity,
+                    &peer.device_id,
+                    peer_key,
+                )
+                .await
+            },
+        ),
     )
     .await
+    .unwrap_or_else(|_| {
+        Err(mini_tunnel_agent::IdentityError::Transport(
+            "UDP relay connection and one ticket refresh exceeded 100 seconds".to_owned(),
+        ))
+    })
+}
+
+async fn retry_expired_udp_relay_ticket_once<
+    Ticket,
+    Output,
+    Request,
+    RequestFuture,
+    Connect,
+    ConnectFuture,
+>(
+    mut request_ticket: Request,
+    mut connect: Connect,
+) -> Result<Output, mini_tunnel_agent::IdentityError>
+where
+    Request: FnMut() -> RequestFuture,
+    RequestFuture: Future<Output = Result<Ticket, mini_tunnel_agent::IdentityError>>,
+    Connect: FnMut(Ticket) -> ConnectFuture,
+    ConnectFuture: Future<Output = Result<Output, mini_tunnel_agent::IdentityError>>,
+{
+    let ticket = request_ticket().await?;
+    match connect(ticket).await {
+        Err(mini_tunnel_agent::IdentityError::RelayTicketExpired) => {
+            connect(request_ticket().await?).await
+        }
+        result => result,
+    }
 }
 
 async fn request_peer_relay_ticket(
@@ -6968,6 +7008,105 @@ mod tests {
             MESH_MEMBERSHIP_REFRESH_PERIOD + MESH_MEMBERSHIP_REFRESH_TIMEOUT < initial_retry_window,
             "new peer discovery must complete before the initial ICE retries are exhausted"
         );
+    }
+
+    #[tokio::test]
+    async fn expired_udp_relay_ticket_is_refetched_once() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let connect_count = Arc::new(AtomicUsize::new(0));
+        let request_counter = Arc::clone(&request_count);
+        let connect_counter = Arc::clone(&connect_count);
+        let result = retry_expired_udp_relay_ticket_once(
+            move || {
+                let counter = Arc::clone(&request_counter);
+                async move {
+                    Ok::<_, mini_tunnel_agent::IdentityError>(
+                        counter.fetch_add(1, Ordering::SeqCst) + 1,
+                    )
+                }
+            },
+            move |ticket| {
+                let counter = Arc::clone(&connect_counter);
+                async move {
+                    let attempt = counter.fetch_add(1, Ordering::SeqCst);
+                    if attempt == 0 {
+                        Err(mini_tunnel_agent::IdentityError::RelayTicketExpired)
+                    } else {
+                        Ok(ticket)
+                    }
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(result.expect("refreshed ticket connects"), 2);
+        assert_eq!(request_count.load(Ordering::SeqCst), 2);
+        assert_eq!(connect_count.load(Ordering::SeqCst), 2);
+
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let connect_count = Arc::new(AtomicUsize::new(0));
+        let request_counter = Arc::clone(&request_count);
+        let connect_counter = Arc::clone(&connect_count);
+        let result = retry_expired_udp_relay_ticket_once(
+            move || {
+                let counter = Arc::clone(&request_counter);
+                async move {
+                    Ok::<_, mini_tunnel_agent::IdentityError>(
+                        counter.fetch_add(1, Ordering::SeqCst),
+                    )
+                }
+            },
+            move |_| {
+                let counter = Arc::clone(&connect_counter);
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Err::<(), _>(mini_tunnel_agent::IdentityError::UnauthorizedPeer)
+                }
+            },
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(mini_tunnel_agent::IdentityError::UnauthorizedPeer)
+        ));
+        assert_eq!(request_count.load(Ordering::SeqCst), 1);
+        assert_eq!(connect_count.load(Ordering::SeqCst), 1);
+
+        let request_count = Arc::new(AtomicUsize::new(0));
+        let connect_count = Arc::new(AtomicUsize::new(0));
+        let request_counter = Arc::clone(&request_count);
+        let connect_counter = Arc::clone(&connect_count);
+        let result = retry_expired_udp_relay_ticket_once(
+            move || {
+                let counter = Arc::clone(&request_counter);
+                async move {
+                    Ok::<_, mini_tunnel_agent::IdentityError>(
+                        counter.fetch_add(1, Ordering::SeqCst),
+                    )
+                }
+            },
+            move |_| {
+                let counter = Arc::clone(&connect_counter);
+                async move {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Err::<(), _>(mini_tunnel_agent::IdentityError::RelayTicketExpired)
+                }
+            },
+        )
+        .await;
+
+        assert!(matches!(
+            result,
+            Err(mini_tunnel_agent::IdentityError::RelayTicketExpired)
+        ));
+        assert_eq!(request_count.load(Ordering::SeqCst), 2);
+        assert_eq!(connect_count.load(Ordering::SeqCst), 2);
     }
 
     #[test]

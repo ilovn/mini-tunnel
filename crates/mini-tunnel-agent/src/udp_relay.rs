@@ -416,6 +416,11 @@ async fn authenticate_udp_relay(
             Err(error) => return Err(IdentityError::Transport(error.to_string())),
         }
     };
+    if length == mini_tunnel_protocol::UDP_RELAY_TICKET_EXPIRED.len()
+        && response[..length] == mini_tunnel_protocol::UDP_RELAY_TICKET_EXPIRED[..]
+    {
+        return Err(IdentityError::RelayTicketExpired);
+    }
     if length != 40 || response[..8] != CHALLENGE[..] {
         return Err(IdentityError::UnauthorizedPeer);
     }
@@ -448,6 +453,11 @@ async fn authenticate_udp_relay(
             Err(error) => return Err(IdentityError::Transport(error.to_string())),
         }
     };
+    if length == mini_tunnel_protocol::UDP_RELAY_TICKET_EXPIRED.len()
+        && response[..length] == mini_tunnel_protocol::UDP_RELAY_TICKET_EXPIRED[..]
+    {
+        return Err(IdentityError::RelayTicketExpired);
+    }
     if length != 24 || response[..8] != READY[..] || response[8..24] != expected_session_id {
         return Err(IdentityError::UnauthorizedPeer);
     }
@@ -504,6 +514,63 @@ mod tests {
         .await
         .expect("receiver close should interrupt retry backoff");
         assert!(!should_retry);
+    }
+
+    #[tokio::test]
+    async fn expired_ticket_response_stops_hello_and_proof_retries() {
+        let temp = std::env::temp_dir().join(format!(
+            "mini-tunnel-agent-expired-ticket-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let identity =
+            Identity::load_or_create_at(temp.join("identity/device.key")).expect("test identity");
+        let response_marker = mini_tunnel_protocol::UDP_RELAY_TICKET_EXPIRED;
+
+        for expire_after_challenge in [false, true] {
+            let relay = UdpSocket::bind("127.0.0.1:0").await.expect("relay socket");
+            let relay_address = relay.local_addr().expect("relay address");
+            let responder = tokio::spawn(async move {
+                let mut request = [0; 4096];
+                let (length, source) = relay.recv_from(&mut request).await.expect("HELLO");
+                assert_eq!(&request[..8], HELLO);
+                if expire_after_challenge {
+                    let mut challenge = [0; 40];
+                    challenge[..8].copy_from_slice(CHALLENGE);
+                    challenge[8..].fill(3);
+                    relay
+                        .send_to(&challenge, source)
+                        .await
+                        .expect("send challenge");
+                    let (_length, source) = relay.recv_from(&mut request).await.expect("PROOF");
+                    assert_eq!(&request[..8], PROOF);
+                    relay
+                        .send_to(response_marker, source)
+                        .await
+                        .expect("send expired response");
+                } else {
+                    let _ = length;
+                    relay
+                        .send_to(response_marker, source)
+                        .await
+                        .expect("send expired response");
+                }
+            });
+
+            let socket = UdpSocket::bind("0.0.0.0:0").await.expect("client socket");
+            socket
+                .connect(relay_address)
+                .await
+                .expect("connect test relay");
+            let result = timeout(
+                Duration::from_secs(1),
+                authenticate_udp_relay(&socket, "test-ticket", [4; 16], &identity),
+            )
+            .await;
+            assert!(matches!(result, Ok(Err(IdentityError::RelayTicketExpired))));
+            responder.await.expect("responder task");
+        }
+
+        std::fs::remove_dir_all(temp).expect("remove test identity");
     }
 
     fn make_ticket(

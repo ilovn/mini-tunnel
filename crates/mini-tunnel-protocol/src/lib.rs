@@ -150,6 +150,8 @@ const MAX_RELAY_TICKET_BYTES: usize = 2048;
 
 /// Fixed header for an opaque QUIC datagram carried by the UDP relay.
 pub const UDP_RELAY_DATA_MAGIC: &[u8; 8] = b"MTUDATA1";
+/// Authentication response indicating a cryptographically valid UDP Relay ticket expired.
+pub const UDP_RELAY_TICKET_EXPIRED: &[u8; 8] = b"MTUEXP01";
 /// The relay forwarding header: magic plus the ticket-paired session ID.
 pub const UDP_RELAY_DATA_HEADER_LEN: usize = UDP_RELAY_DATA_MAGIC.len() + 16;
 /// Keep the relay's outer datagram within a conservative IPv4/IPv6 path budget.

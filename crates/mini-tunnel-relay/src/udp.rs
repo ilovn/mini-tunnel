@@ -16,7 +16,8 @@ use std::{
 use ed25519_dalek::{Signature, Signer, VerifyingKey};
 use mini_tunnel_protocol::{
     RelayTicketClaims, UDP_RELAY_DATA_HEADER_LEN, UDP_RELAY_MAX_DATAGRAM_LEN,
-    decode_udp_relay_datagram, relay_auth_signing_bytes, verify_relay_ticket,
+    UDP_RELAY_TICKET_EXPIRED, decode_udp_relay_datagram, relay_auth_signing_bytes,
+    verify_relay_ticket,
 };
 use tokio::{
     net::UdpSocket,
@@ -447,6 +448,16 @@ impl UdpRelayServer {
         }
     }
 
+    async fn reject_expired_ticket(&self, socket: &UdpSocket, source: SocketAddr) -> bool {
+        self.reject(DropReason::Authentication(
+            AuthenticationRejection::ExpiredTicket,
+        ));
+        let _ = self
+            .try_send_to(source, socket.send_to(UDP_RELAY_TICKET_EXPIRED, source))
+            .await;
+        false
+    }
+
     async fn send_ready(
         &self,
         socket: &UdpSocket,
@@ -701,9 +712,7 @@ impl UdpRelayServer {
         let claims = match verify_udp_relay_ticket(&self.inner.config, ticket, now_ms) {
             Ok(claims) => claims,
             Err(mini_tunnel_protocol::RelayTicketError::Expired) => {
-                return Ok(self.reject(DropReason::Authentication(
-                    AuthenticationRejection::ExpiredTicket,
-                )));
+                return Ok(self.reject_expired_ticket(socket, source).await);
             }
             Err(mini_tunnel_protocol::RelayTicketError::Invalid) => {
                 return Ok(self.reject(DropReason::Authentication(
@@ -809,9 +818,7 @@ impl UdpRelayServer {
         let claims = match verify_udp_relay_ticket(&self.inner.config, ticket, now_ms) {
             Ok(claims) => claims,
             Err(mini_tunnel_protocol::RelayTicketError::Expired) => {
-                return Ok(self.reject(DropReason::Authentication(
-                    AuthenticationRejection::ExpiredTicket,
-                )));
+                return Ok(self.reject_expired_ticket(socket, source).await);
             }
             Err(mini_tunnel_protocol::RelayTicketError::Invalid) => {
                 return Ok(self.reject(DropReason::Authentication(
@@ -896,9 +903,11 @@ impl UdpRelayServer {
             || claims.expires_at_ms <= now_ms
             || state.used_tickets.contains_key(&ticket_id)
         {
-            let reason = if claims.expires_at_ms <= now_ms {
-                AuthenticationRejection::InvalidTicket
-            } else if state.used_tickets.contains_key(&ticket_id) {
+            if claims.expires_at_ms <= now_ms {
+                drop(state);
+                return Ok(self.reject_expired_ticket(socket, source).await);
+            }
+            let reason = if state.used_tickets.contains_key(&ticket_id) {
                 AuthenticationRejection::ReplayConflict
             } else {
                 AuthenticationRejection::StaleChallenge
@@ -1511,6 +1520,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn expired_hello_and_proof_receive_bounded_expiration_responses() {
+        let key = [92; 32];
+        let alice = identity(91);
+        let bob = identity(90);
+        let relay = UdpRelayServer::new(UdpRelayConfig::new(key));
+        let relay_socket = UdpSocket::bind("127.0.0.1:0").await.expect("relay socket");
+        let client = UdpSocket::bind("127.0.0.1:0").await.expect("client socket");
+        let source = client.local_addr().expect("client address");
+        let expired_ticket = ticket(&key, &alice, &bob, 89, 0);
+        let hello = udp_relay_hello(&expired_ticket, &alice.verifying_key().to_bytes())
+            .expect("expired hello");
+        let proof = udp_relay_proof(&expired_ticket, &[7; 32], &alice).expect("expired proof");
+        let mut response = [0; 64];
+
+        assert!(
+            !relay
+                .handle_hello(&relay_socket, source, &hello)
+                .await
+                .expect("handle expired hello")
+        );
+        let (length, _) = timeout(Duration::from_secs(1), client.recv_from(&mut response))
+            .await
+            .expect("expired HELLO response timeout")
+            .expect("expired HELLO response");
+        assert_eq!(&response[..length], UDP_RELAY_TICKET_EXPIRED);
+
+        assert!(
+            !relay
+                .handle_proof(&relay_socket, source, &proof)
+                .await
+                .expect("handle expired proof")
+        );
+        let (length, _) = timeout(Duration::from_secs(1), client.recv_from(&mut response))
+            .await
+            .expect("expired PROOF response timeout")
+            .expect("expired PROOF response");
+        assert_eq!(&response[..length], UDP_RELAY_TICKET_EXPIRED);
+
+        let stats = relay.stats().await;
+        assert_eq!(stats.expired_tickets_total, 2);
+        assert_eq!(stats.send_errors_total, 0);
+        assert_eq!(stats.dropped_datagrams_total, 0);
+    }
+
+    #[tokio::test]
     async fn used_udp_ticket_is_classified_as_replay_conflict() {
         let key = [34; 32];
         let alice = identity(21);
@@ -2108,11 +2162,11 @@ mod tests {
             .send_to(&replay_hello, relay_address)
             .await
             .expect("send replay");
-        assert!(
-            timeout(Duration::from_millis(50), replay.recv(&mut received))
-                .await
-                .is_err()
-        );
+        let (length, _) = timeout(Duration::from_secs(1), replay.recv_from(&mut received))
+            .await
+            .expect("expired replay response timeout")
+            .expect("expired replay response");
+        assert_eq!(&received[..length], UDP_RELAY_TICKET_EXPIRED);
 
         let unregistered = UdpSocket::bind("127.0.0.1:0")
             .await
