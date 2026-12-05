@@ -2,6 +2,13 @@
 
 Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy verifies packet rewriting and session behavior, but it does not establish interoperability across public NATs. The VPS, domestic NAT, Windows, and cross-border runs below are individual topology samples; they do not complete the broader NAT/QoS matrix.
 
+### Windows VMware NAT with YunShu stopped (2026-12-05)
+
+- YunShu's service and both process instances were stopped under a pre-armed rollback task; Windows retained its VMware NAT gateway. The test used verified prebuilt Windows/Linux artifacts and a fresh Coordinator/Relay network.
+- ICE did not nominate any direct candidate pair. Both peers became online on authenticated `Relay/QUIC/UDP`; Windows→Guangzhou and Guangzhou→Windows each passed 10/10 overlay pings with 0% loss and about 15–16 ms average RTT.
+- Startup recorded 113 expired UDP Relay ticket rejections before the healthy path sample. TCP Relay handshake and pairing failure counters remained zero. This needs follow-up and is not a long-duration stability result.
+- Test state was cleaned. YunShu remains stopped as requested; Windows' VMware default route and Guangzhou's production Coordinator/Relay remained unchanged. See the [detailed report](testing/windows-yunshu-stopped-current-code-2026-12.md). This does not prove direct P2P or complete the public NAT/QoS matrix.
+
 ### Exact-head Windows direct overlay capture and fallback (2026-12-05)
 
 - Exact-main Linux x86_64 and Windows x64 release artifacts from [staging run 47429600507](https://github.com/ilovn/mini-tunnel/actions/runs/47429600507) passed sidecar SHA-256 and Sigstore provenance checks; neither peer was built on the test machines.
