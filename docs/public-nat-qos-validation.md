@@ -9,6 +9,13 @@ Status: **public NAT/QoS matrix incomplete**. The loopback ICE mapping proxy ver
 - Startup recorded 113 expired UDP Relay ticket rejections before the healthy path sample. TCP Relay handshake and pairing failure counters remained zero. This needs follow-up and is not a long-duration stability result.
 - Test state was cleaned. YunShu remains stopped as requested; Windows' VMware default route and Guangzhou's production Coordinator/Relay remained unchanged. See the [detailed report](testing/windows-yunshu-stopped-current-code-2026-12.md). This does not prove direct P2P or complete the public NAT/QoS matrix.
 
+### Windows UDP Relay expired-ticket retry fix (`0ccde2a`, 2026-12-05)
+
+- The earlier 113 expired-ticket rejections were traced to Relay silently dropping expired HELLO/PROOF packets while clients retransmitted them. The fix sends a fixed expiration response and refreshes the Coordinator ticket once, with a bounded connection deadline.
+- Exact-head CI [run 47455093365](https://github.com/ilovn/mini-tunnel/actions/runs/47455093365) passed all jobs. Verified prebuilt Windows x64/Linux x86_64 artifacts from [staging run 47455544847](https://github.com/ilovn/mini-tunnel/actions/runs/47455544847) were used for a fresh isolated field retest.
+- One expired-ticket rejection was recorded, followed by a healthy authenticated `Relay/QUIC/UDP` session; bidirectional overlay probes passed 10/10 each with 0% loss. Temporary resources were removed and production listeners/routes remained intact. See the [detailed retest report](testing/udp-relay-expired-ticket-refresh-current-main-2026-12.md).
+- This confirms the expiration-refresh behavior on one Windows VMware NAT ↔ Guangzhou path. Direct P2P, TCP fallback, induced QoS, and long-duration stability remain separate validation items.
+
 ### Exact-head Windows direct overlay capture and fallback (2026-12-05)
 
 - Exact-main Linux x86_64 and Windows x64 release artifacts from [staging run 47429600507](https://github.com/ilovn/mini-tunnel/actions/runs/47429600507) passed sidecar SHA-256 and Sigstore provenance checks; neither peer was built on the test machines.
