@@ -21,6 +21,7 @@ use rtc_ice::{
 };
 use rtc_shared::{TaggedBytesMut, TransportContext, TransportProtocol};
 use sansio::Protocol;
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use tokio::{
     io::Interest,
@@ -94,6 +95,18 @@ pub fn generate_ice_credentials(generation: u64) -> Result<IceCredentials, crate
         password: STANDARD_NO_PAD.encode(password),
         generation,
     })
+}
+
+/// Return a short, non-reversible correlation label for an ICE username fragment.
+///
+/// This is safe for diagnostics: raw ufrags and ICE passwords must not be logged.
+#[must_use]
+pub fn ice_ufrag_fingerprint(ufrag: &str) -> String {
+    let digest = Sha256::digest(ufrag.as_bytes());
+    digest[..6]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// Create the rtc-ice configuration using the exact credentials published to peers.
@@ -667,6 +680,8 @@ impl IceDatagramRouter {
                 tracing::debug!(
                     peer = %datagram.peer_addr,
                     route_miss = "unknown_ice_session",
+                    username_left_ufrag_fingerprint = %ice_ufrag_fingerprint(&key.local_ufrag),
+                    username_right_ufrag_fingerprint = %ice_ufrag_fingerprint(&key.remote_ufrag),
                     local_ufrag_known,
                     remote_ufrag_known,
                     active_ice_sessions = self.sessions.len(),
@@ -1921,6 +1936,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ufrag_fingerprint_is_stable_bounded_and_not_the_raw_ufrag() {
+        let ufrag = "peerUfragExample123";
+        let fingerprint = ice_ufrag_fingerprint(ufrag);
+
+        assert_eq!(fingerprint.len(), 12);
+        assert!(fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        assert_eq!(fingerprint, ice_ufrag_fingerprint(ufrag));
+        assert_ne!(fingerprint, ice_ufrag_fingerprint("differentUfrag456"));
+        assert!(!fingerprint.contains(ufrag));
+    }
+
+    #[test]
     fn transient_udp_receive_errors_use_bounded_backoff_and_fatal_errors_stop() {
         for kind in [
             io::ErrorKind::Interrupted,
@@ -2701,6 +2728,10 @@ mod tests {
         assert!(router.route(ice_packet("localB:remoteB", peer_b)));
         assert_eq!(session_a.recv().await.unwrap().peer_addr, peer_a);
         assert_eq!(session_b.recv().await.unwrap().peer_addr, peer_b);
+        assert!(
+            !router.route(ice_packet("remoteA:localA", peer_a)),
+            "the reversed USERNAME pair must not match a registered session"
+        );
 
         let peer_c: SocketAddr = "127.0.0.1:42004".parse().unwrap();
         assert!(router.route(ice_packet("localA:remoteC", peer_c)));

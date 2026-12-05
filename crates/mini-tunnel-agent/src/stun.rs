@@ -43,7 +43,7 @@ pub(crate) fn is_stun_datagram(message: &[u8]) -> bool {
 }
 
 /// Extract the ICE USERNAME attribute from a complete STUN message.
-/// The caller uses the recipient ufrag after the colon to route a request to one peer agent.
+/// The USERNAME is `recipient_ufrag:sender_ufrag`; the router uses both parts to select one peer.
 pub(crate) fn ice_username(message: &[u8]) -> Option<&str> {
     if !is_stun_datagram(message) {
         return None;

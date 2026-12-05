@@ -3357,6 +3357,8 @@ async fn select_ice_peer_address_with_timeout(
         controlling,
         local_credential_generation = local.credentials.generation,
         remote_credential_generation = remote.generation,
+        username_left_ufrag_fingerprint = %mini_tunnel_agent::ice::ice_ufrag_fingerprint(&remote.ufrag),
+        username_right_ufrag_fingerprint = %mini_tunnel_agent::ice::ice_ufrag_fingerprint(&local.credentials.ufrag),
         "starting ICE connectivity checks"
     );
     let mut driver =
