@@ -1,6 +1,6 @@
 # mini-tunnel setup site
 
-A dependency-free static Chinese setup wizard. Run it locally with:
+A dependency-free static Chinese setup wizard. It can generate scripts offline or, when the Coordinator enables the exact site origin, create a network and one-use device invitations online. Run it locally with:
 
 ```sh
 python3 -m http.server 4173 --directory site
@@ -12,7 +12,9 @@ The generated installer supports the repository's signed Linux x86_64/ARM64 rele
 
 For hosts that cannot reach GitHub directly, open **高级选项** and set a GitHub mirror prefix such as `https://ghproxy.net/https://github.com/`. The mirror must support Git cloning and release asset downloads; GitHub API requests still go directly to `api.github.com`. The downloaded release remains protected by its published digest and Sigstore attestation. The script checks that `gh attestation verify` is available before prompting for an invite.
 
-Use **生成 UUID** when creating a new network. The adjacent **创建新网络** panel builds a CLI command that sends this same ID to a Coordinator running the new `--network-id` API. Both the CLI and Coordinator must support the flag. Run that command, then create a one-use invite with the returned admin token. The same ID remains in the peer deployment form. Existing Coordinator networks should keep using their assigned ID.
+Use the online setup panel to create a network and issue device invites without using the CLI. The offline **网络创建命令** remains available as a fallback. Existing Coordinator networks can use an admin token in the online panel to issue invites.
+
+For online setup, configure the Coordinator environment variable `MINI_TUNNEL_SETUP_ALLOWED_ORIGIN` to the exact published site origin (for GitHub Pages this is `https://ilovn.github.io`). The setting is disabled by default. Only `POST /v1/networks` and `POST /v1/networks/{id}/invites` receive CORS headers; preflight allows `POST`, `OPTIONS`, and `Content-Type`. Use a current Coordinator release containing this middleware. Creating a network shows its admin capability once in the page; it remains in page memory only and is lost on refresh. Invite scripts contain a short-lived, single-use token and must be transferred privately. Each device needs its own invitation. Online mode requires HTTPS and a Coordinator that permits the published origin; self-hosters can keep using the offline flow.
 
 The macOS service installer is documented in [`../deploy/macos/README.md`](../deploy/macos/README.md). macOS binaries are not Apple-notarized. The Windows SCM installer is Beta and requires elevated PowerShell; see [`../deploy/windows/README.md`](../deploy/windows/README.md).
 

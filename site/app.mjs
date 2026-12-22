@@ -5,6 +5,7 @@ import {
   validateConfig,
   validateNetworkSetup,
 } from "./generator.mjs";
+import { createInvite, createNetwork } from "./coordinator.mjs";
 
 const $ = (id) => document.getElementById(id);
 const form = $("config-form");
@@ -145,6 +146,73 @@ $("generate-id-button").addEventListener("click", () => {
   $("networkId").value = generateNetworkId();
   updatePreview();
   updateNetworkCommand();
+});
+$("online-create-network").addEventListener("click", async () => {
+  const values = {
+    networkId: $("networkId").value.trim() || generateNetworkId(),
+    coordinatorUrl: $("coordinatorUrl").value.trim(),
+    name: $("networkName").value.trim(),
+    cidr: $("networkCidr").value.trim(),
+    coordinatorCa: $("coordinatorCa").value.trim(),
+  };
+  const errors = validateNetworkSetup(values);
+  renderErrors(errors);
+  if (Object.keys(errors).length) {
+    $(Object.keys(errors)[0]).focus();
+    return;
+  }
+  const button = $("online-create-network");
+  button.disabled = true;
+  $("online-setup-status").textContent = "正在通过 HTTPS 创建网络…";
+  try {
+    const created = await createNetwork(values.coordinatorUrl, {
+      name: values.name,
+      cidr: values.cidr,
+      network_id: values.networkId,
+    });
+    $("networkId").value = created.network_id;
+    $("online-admin-token").value = created.admin_token;
+    $("online-create-invite").disabled = false;
+    $("online-setup-status").textContent = `网络已创建：${created.network_id}。管理员令牌只在当前页面内存中；请立即生成设备邀请。`;
+    updatePreview();
+    updateNetworkCommand();
+  } catch (error) {
+    $("online-setup-status").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+$("online-admin-token").addEventListener("input", (event) => {
+  $("online-create-invite").disabled = !event.target.value.trim();
+});
+$("online-create-invite").addEventListener("click", async () => {
+  const value = config();
+  const errors = validateConfig(value);
+  renderErrors(errors);
+  if (Object.keys(errors).length) {
+    $(Object.keys(errors)[0]).focus();
+    return;
+  }
+  const button = $("online-create-invite");
+  button.disabled = true;
+  $("online-setup-status").textContent = "正在签发仅可使用一次的设备邀请…";
+  try {
+    const invite = await createInvite(
+      value.coordinatorUrl,
+      value.networkId,
+      $("online-admin-token").value.trim(),
+    );
+    const script = generateScript({ ...value, inviteToken: invite.invite_token });
+    $("script-output").textContent = script;
+    $("result").classList.remove("hidden");
+    $("result-platform-help").textContent = "此文件包含短时有效的一次性邀请。请私下交给目标设备并尽快运行。";
+    $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
+    $("online-setup-status").textContent = `邀请已签发，${invite.expires_in_seconds} 秒后过期，且只能加入一台设备。每台设备都要单独生成。`;
+  } catch (error) {
+    $("online-setup-status").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
 });
 $("copy-network-command").addEventListener("click", async () => {
   await navigator.clipboard.writeText($("network-command").textContent);

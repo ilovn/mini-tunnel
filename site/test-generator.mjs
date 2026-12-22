@@ -8,6 +8,7 @@ import {
   validateConfig,
   validateNetworkSetup,
 } from "./generator.mjs";
+import { createInvite, createNetwork } from "./coordinator.mjs";
 
 const base = {
   platform: "ubuntu",
@@ -33,6 +34,9 @@ assert.match(
   /'--invite-token-file'[\s\\]+\s+"\$invite_file"/,
 );
 assert.doesNotMatch(generateScript(base), /test-invite-secret/);
+const oneClickScript = generateScript({ ...base, inviteToken: "short-lived-secret" });
+assert.match(oneClickScript, /invite_token='short-lived-secret'/);
+assert.doesNotMatch(oneClickScript, /Paste one-use invite token/);
 assert.match(generateScript(base), /gh attestation verify --help/);
 assert.match(generateScript(base), /'--platform' 'linux'/);
 assert.equal(
@@ -60,6 +64,7 @@ assert.equal(
   0,
 );
 const windows = { ...base, platform: "windows", arch: "auto" };
+assert.match(generateScript({ ...windows, inviteToken: "short-lived-secret" }), /short-lived-secret/);
 assert.deepEqual(validateConfig(windows), {});
 const windowsScript = generateScript(windows);
 assert.match(windowsScript, /Windows Service Control Manager/);
@@ -160,6 +165,18 @@ assert.ok(
   validateConfig({ ...base, coordinatorCa: "relative/ca.pem" }).coordinatorCa,
 );
 assert.throws(() => generateScript({ ...base, networkId: "x" }), /修正配置/);
+
+const requests = [];
+const fakeFetch = async (url, options) => {
+  requests.push({ url, options, body: JSON.parse(options.body) });
+  return { ok: true, json: async () => ({ network_id: base.networkId, admin_token: "admin-secret", invite_token: "invite-secret", expires_in_seconds: 300 }) };
+};
+await createNetwork("https://coordinator.example/", { name: "test", cidr: "10.77.0.0/24", network_id: base.networkId }, fakeFetch);
+await createInvite("https://coordinator.example", base.networkId, "admin-secret", fakeFetch);
+assert.equal(requests[0].url, "https://coordinator.example/v1/networks");
+assert.equal(requests[0].body.network_id, base.networkId);
+assert.equal(requests[1].url, `https://coordinator.example/v1/networks/${base.networkId}/invites`);
+assert.equal(requests[1].body.admin_token, "admin-secret");
 
 const generatedId = generateNetworkId({
   getRandomValues(bytes) {

@@ -16,8 +16,8 @@ use std::{
 use axum::{
     Json, Router,
     extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode},
-    middleware::{Next, from_fn_with_state},
+    http::{HeaderMap, HeaderValue, Method, StatusCode, header},
+    middleware::{Next, from_fn, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -2421,9 +2421,60 @@ pub fn router_with_state(state: CoordinatorState) -> Router {
         .route("/v1/networks/{network_id}/peers", post(list_peers))
         .route("/v1/networks/{network_id}/relay-ticket", post(relay_ticket))
         .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(from_fn(browser_setup_cors))
         .layer(from_fn_with_state(state.clone(), limit_requests))
         .layer(from_fn_with_state(state.clone(), record_request_latency))
         .with_state(state)
+}
+
+/// Optional exact-origin CORS for the public setup wizard. Only network creation
+/// and invite issuance are exposed to browsers; admin tokens remain capabilities.
+async fn browser_setup_cors(request: Request, next: Next) -> Response {
+    let origin = request.headers().get(header::ORIGIN).cloned();
+    let allowed_origin = std::env::var("MINI_TUNNEL_SETUP_ALLOWED_ORIGIN").ok();
+    let path = request.uri().path();
+    let allowed = setup_cors_allowed(
+        origin.as_ref().and_then(|value| value.to_str().ok()),
+        allowed_origin.as_deref(),
+        path,
+    );
+
+    if allowed && request.method() == Method::OPTIONS {
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        apply_setup_cors_headers(response.headers_mut(), origin.as_ref());
+        return response;
+    }
+
+    let mut response = next.run(request).await;
+    if allowed {
+        apply_setup_cors_headers(response.headers_mut(), origin.as_ref());
+    }
+    response
+}
+
+fn setup_cors_allowed(origin: Option<&str>, allowed_origin: Option<&str>, path: &str) -> bool {
+    let supported_path =
+        path == "/v1/networks" || (path.starts_with("/v1/networks/") && path.ends_with("/invites"));
+    supported_path && allowed_origin.is_some() && origin == allowed_origin
+}
+
+fn apply_setup_cors_headers(headers: &mut HeaderMap, origin: Option<&HeaderValue>) {
+    if let Some(origin) = origin {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+        headers.insert(header::VARY, HeaderValue::from_static("Origin"));
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("POST, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_HEADERS,
+            HeaderValue::from_static("Content-Type"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_MAX_AGE,
+            HeaderValue::from_static("600"),
+        );
+    }
 }
 
 async fn record_request_latency(
@@ -3281,6 +3332,33 @@ mod tests {
     use tokio::net::{TcpListener, TcpStream};
     use tower::ServiceExt;
     use tracing_subscriber::fmt::MakeWriter;
+
+    #[test]
+    fn setup_cors_is_exact_origin_and_limited_to_setup_routes() {
+        let site = "https://ilovn.github.io";
+        assert!(setup_cors_allowed(Some(site), Some(site), "/v1/networks"));
+        assert!(setup_cors_allowed(
+            Some(site),
+            Some(site),
+            "/v1/networks/81af0d3b-be18-4b8f-976e-2b2a37ddfbc9/invites"
+        ));
+        assert!(!setup_cors_allowed(
+            Some("https://evil.example"),
+            Some(site),
+            "/v1/networks"
+        ));
+        assert!(!setup_cors_allowed(Some(site), None, "/v1/networks"));
+        assert!(!setup_cors_allowed(
+            Some(site),
+            Some(site),
+            "/v1/networks/x/delete"
+        ));
+        assert!(!setup_cors_allowed(
+            Some(site),
+            Some(site),
+            "/v1/networks/x/members/revoke"
+        ));
+    }
 
     #[derive(Clone)]
     struct AuditBuffer(Arc<std::sync::Mutex<Vec<u8>>>);
