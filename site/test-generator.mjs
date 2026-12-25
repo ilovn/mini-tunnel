@@ -55,6 +55,18 @@ assert.match(
 );
 const macos = { ...base, platform: "macos", arch: "auto" };
 assert.deepEqual(validateConfig(macos), {});
+const macUpgradeScript = generateScript({
+  platform: "macos",
+  installAction: "upgrade",
+  instance: "office",
+  arch: "auto",
+  versionMode: "latest",
+});
+assert.match(macUpgradeScript, /quick-upgrade-peer-macos\.sh/);
+assert.match(macUpgradeScript, /--release 'latest'/);
+assert.match(macUpgradeScript, /preserved/);
+assert.doesNotMatch(macUpgradeScript, /invite-token|quick-install-peer\.sh/);
+assert.equal(spawnSync("bash", ["-n"], { input: macUpgradeScript, encoding: "utf8" }).status, 0);
 const macosScript = generateScript(macos);
 assert.match(macosScript, /macOS LaunchDaemon peer installer/);
 assert.match(macosScript, /'--platform' 'macos'/);
@@ -226,8 +238,10 @@ const siteHtml = await readFile(new URL("./index.html", import.meta.url), "utf8"
 const appSource = await readFile(new URL("./app.mjs", import.meta.url), "utf8");
 assert.match(siteHtml, /id="reveal-admin-token"/);
 assert.match(siteHtml, /id="copy-admin-token"/);
+assert.match(siteHtml, /id="online-generate-upgrade"/);
 assert.match(appSource, /navigator\.clipboard\.writeText\(token\)/);
 assert.match(appSource, /input\.type = reveal \? "text" : "password"/);
+assert.match(appSource, /installAction: "upgrade"/);
 for (const archive of [
   "mini-tunnel-macos-x86_64.tar.gz",
   "mini-tunnel-macos-aarch64.tar.gz",

@@ -58,4 +58,16 @@ If a membership was revoked but you want to keep the same local device identity,
 
 If service startup fails, inspect the LaunchDaemon with `launchctl print` and read `/var/log/mini-tunnel/office/stdout.log` and `stderr.log`. After fixing the cause, rerun the generated installer with the same instance and network: it reuses state only when its recorded network ID and Coordinator match. A failed install removes its service and binary files while preserving a completed enrollment for retry. To roll back, unload the service with the uninstaller; identity/state remains available unless `--remove-state` is explicitly specified.
 
-The installer refuses to replace an existing service or mismatched state. macOS automatic binary upgrades are not included yet. The Windows SCM installer is currently Beta and requires a Windows release containing the new service-host command; it is not Authenticode-signed. See [`deploy/windows/README.md`](../windows/README.md).
+## Upgrade an existing macOS peer
+
+Use **生成 macOS 覆盖升级脚本** in the setup site. This path does not request an invite. It downloads and verifies the signed prebuilt macOS artifact, checks that it is not a downgrade, backs up the current executable, atomically replaces only that executable, restarts the existing LaunchDaemon, and checks its local status endpoint. It keeps the enrolled identity, network membership, LaunchDaemon plist, and settings. A failed health check restores the backup and reloads the previous service. Re-running the same build is a successful no-op.
+
+The equivalent command from a checkout is:
+
+```sh
+deploy/quick-upgrade-peer-macos.sh --release latest --arch auto --instance office
+```
+
+To select a fixed published version, pass its exact tag instead of `latest`. Backups are retained under `/usr/local/libexec/mini-tunnel/backups/office/`.
+
+The installer still refuses to replace an existing service during a **new install**; use the upgrade path for an installed instance. The Windows SCM installer is currently Beta and requires a Windows release containing the new service-host command; it is not Authenticode-signed. See [`deploy/windows/README.md`](../windows/README.md).

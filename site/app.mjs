@@ -51,6 +51,7 @@ const updatePreview = () => {
       ? "需要 Windows 10+、管理员 PowerShell 和 Wintun；默认配置应用级 UDP 入站规则"
       : "需要 systemd 247+ 和 TUN 设备";
   $("windows-firewall-option").classList.toggle("hidden", !isWindows);
+  $("online-generate-upgrade").classList.toggle("hidden", !isMacOS);
   $("coordinatorCa").placeholder = isWindows
     ? "可选，例如 C:\\mini-tunnel\\coordinator-ca.pem"
     : "可选，例如 /etc/mini-tunnel/coordinator-ca.pem";
@@ -236,6 +237,8 @@ $("online-create-invite").addEventListener("click", async () => {
     const script = generateScript({ ...value, inviteToken: invite.invite_token });
     $("script-output").textContent = script;
     $("result").classList.remove("hidden");
+    $("result").dataset.action = "install";
+    $("result").querySelector(".result-title b").textContent = "部署脚本已生成";
     $("result-platform-help").textContent = "此文件包含短时有效的一次性邀请。请私下交给目标设备并尽快运行。";
     $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
     $("online-setup-status").textContent = `邀请已签发，${invite.expires_in_seconds} 秒后过期，且只能加入一台设备。每台设备都要单独生成。`;
@@ -243,6 +246,19 @@ $("online-create-invite").addEventListener("click", async () => {
     $("online-setup-status").textContent = error.message;
   } finally {
     button.disabled = false;
+  }
+});
+$("online-generate-upgrade").addEventListener("click", () => {
+  try {
+    const script = generateScript({ ...config(), installAction: "upgrade" });
+    $("script-output").textContent = script;
+    $("result").classList.remove("hidden");
+    $("result").dataset.action = "upgrade";
+    $("result").querySelector(".result-title b").textContent = "macOS 覆盖升级脚本已生成";
+    $("result-platform-help").textContent = "升级现有实例的预编译二进制；保留设备身份和 LaunchDaemon 配置。";
+    $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (error) {
+    $("online-setup-status").textContent = error.message;
   }
 });
 $("copy-network-command").addEventListener("click", async () => {
@@ -281,7 +297,8 @@ $("download-button").addEventListener("click", () => {
   const anchor = document.createElement("a");
   anchor.href = url;
   const extension = $("platform").value === "windows" ? "ps1" : "sh";
-  anchor.download = `mini-tunnel-${$("platform").value}-${$("instance").value.trim()}.${extension}`;
+  const actionPrefix = $("result").dataset.action === "upgrade" ? "upgrade-" : "";
+  anchor.download = `mini-tunnel-${actionPrefix}${$("platform").value}-${$("instance").value.trim()}.${extension}`;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });

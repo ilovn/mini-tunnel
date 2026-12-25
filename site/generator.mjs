@@ -191,6 +191,8 @@ export function validateConfig(config) {
 const sh = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
 
 export function generateScript(config) {
+  if (config.platform === "macos" && config.installAction === "upgrade")
+    return generateMacUpgradeScript(config);
   const errors = validateConfig(config);
   if (Object.keys(errors).length) throw new Error("请先修正配置项");
   if (config.platform === "windows") return generateWindowsScript(config);
@@ -278,6 +280,47 @@ cd "$tmp_dir/mini-tunnel"
 ./deploy/quick-install-peer.sh \\
   '--platform' ${sh(platform)} \\
   ${shellArgs}
+`;
+}
+
+function generateMacUpgradeScript(config) {
+  if (!INSTANCE.test(config.instance || "")) throw new Error("实例名仅允许字母、数字、下划线和短横线，最长 48 位");
+  if (!['auto', 'x86_64', 'aarch64'].includes(config.arch)) throw new Error("请选择支持的架构");
+  if (!["latest", "release"].includes(config.versionMode)) throw new Error("请选择有效的升级版本");
+  if (config.versionMode === "release" && !/^v[0-9][A-Za-z0-9.+-]*$/.test(config.release || ""))
+    throw new Error("版本格式示例：v1.2.3");
+  const release = config.versionMode === "release" ? config.release : "latest";
+  const mirror = config.githubMirrorPrefix || "";
+  return `#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Upgrade one existing mini-tunnel macOS LaunchDaemon instance.
+# The existing identity, joined network, LaunchDaemon settings, and logs are preserved.
+
+[[ "$(uname -s)" == Darwin ]] || { echo 'This upgrade requires macOS.' >&2; exit 1; }
+for command in git gh curl python3 tar gzip; do
+  command -v "$command" >/dev/null 2>&1 || { printf 'Missing prerequisite: %s\\n' "$command" >&2; exit 1; }
+done
+gh attestation verify --help >/dev/null 2>&1 || { echo "GitHub CLI (gh) must support 'attestation verify'." >&2; exit 1; }
+
+umask 077
+tmp_dir=$(mktemp -d "\${TMPDIR:-/tmp}/mini-tunnel-upgrade.XXXXXX")
+cleanup() { rm -rf -- "$tmp_dir"; }
+trap cleanup EXIT
+github_mirror_prefix=${sh(mirror)}
+if [[ -n "$github_mirror_prefix" ]]; then
+  export MINI_TUNNEL_GITHUB_MIRROR_PREFIX="$github_mirror_prefix"
+  repository_url="\${github_mirror_prefix}ilovn/mini-tunnel.git"
+else
+  repository_url=https://github.com/ilovn/mini-tunnel.git
+fi
+git clone --quiet --depth 1 "$repository_url" "$tmp_dir/mini-tunnel"
+cd "$tmp_dir/mini-tunnel"
+./deploy/quick-upgrade-peer-macos.sh \\
+  --release ${sh(release)} \\
+  --arch ${sh(config.arch)} \\
+  --repo 'ilovn/mini-tunnel' \\
+  --instance ${sh(config.instance)}
 `;
 }
 
