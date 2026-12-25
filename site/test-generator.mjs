@@ -239,7 +239,9 @@ const appSource = await readFile(new URL("./app.mjs", import.meta.url), "utf8");
 assert.match(siteHtml, /id="reveal-admin-token"/);
 assert.match(siteHtml, /id="copy-admin-token"/);
 assert.match(siteHtml, /id="online-generate-upgrade"/);
+assert.match(siteHtml, /id="copy-network-id"/);
 assert.match(appSource, /navigator\.clipboard\.writeText\(token\)/);
+assert.match(appSource, /Coordinator 找不到这个网络/);
 assert.match(appSource, /input\.type = reveal \? "text" : "password"/);
 assert.match(appSource, /installAction: "upgrade"/);
 for (const archive of [

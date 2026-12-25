@@ -132,10 +132,12 @@ const escapeHtml = (value) =>
 form.addEventListener("input", () => {
   updatePreview();
   updateNetworkCommand();
+  $("copy-network-id").disabled = !$('networkId').value.trim();
 });
 form.addEventListener("change", (event) => {
   updatePreview();
   updateNetworkCommand();
+  $("copy-network-id").disabled = !$('networkId').value.trim();
   if (event.target.name === "coordinatorMode") {
     const note = $("coordinator-help");
     note.textContent =
@@ -146,8 +148,16 @@ form.addEventListener("change", (event) => {
 });
 $("generate-id-button").addEventListener("click", () => {
   $("networkId").value = generateNetworkId();
+  $("copy-network-id").disabled = false;
   updatePreview();
   updateNetworkCommand();
+});
+$("copy-network-id").addEventListener("click", async () => {
+  const networkId = $("networkId").value.trim();
+  if (!networkId) return;
+  await navigator.clipboard.writeText(networkId);
+  $("copy-network-id").textContent = "已复制 ✓";
+  setTimeout(() => { $("copy-network-id").textContent = "复制 ID"; }, 1800);
 });
 $("suggest-cidr-button").addEventListener("click", () => {
   $("networkCidr").value = generatePrivateCidr();
@@ -178,6 +188,7 @@ $("online-create-network").addEventListener("click", async () => {
       network_id: values.networkId,
     });
     $("networkId").value = created.network_id;
+    $("copy-network-id").disabled = false;
     $("online-admin-token").value = created.admin_token;
     $("copy-admin-token").disabled = false;
     $("online-create-invite").disabled = false;
@@ -243,7 +254,11 @@ $("online-create-invite").addEventListener("click", async () => {
     $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
     $("online-setup-status").textContent = `邀请已签发，${invite.expires_in_seconds} 秒后过期，且只能加入一台设备。每台设备都要单独生成。`;
   } catch (error) {
-    $("online-setup-status").textContent = error.message;
+    if (/network not found/i.test(error.message)) {
+      $("online-setup-status").textContent = "Coordinator 找不到这个网络。请确认网络 ID 与管理员密钥来自同一次成功创建；创建成功后不要重新生成 UUID。";
+    } else {
+      $("online-setup-status").textContent = error.message;
+    }
   } finally {
     button.disabled = false;
   }
