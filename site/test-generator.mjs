@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   generateNetworkCreateCommand,
   generateNetworkId,
@@ -40,11 +42,37 @@ assert.match(oneClickScript, /invite_token='short-lived-secret'/);
 assert.doesNotMatch(oneClickScript, /Paste one-use invite token/);
 assert.match(generateScript(base), /gh attestation verify --help/);
 assert.match(generateScript(base), /'--platform' 'linux'/);
+assert.match(
+  generateScript(base),
+  /^#!\/usr\/bin\/env bash\nif \[ -z "\$\{BASH_VERSION:-\}" \]; then/m,
+);
 assert.equal(
   spawnSync("bash", ["-n"], { input: generateScript(base), encoding: "utf8" })
     .status,
   0,
 );
+const scriptPrefix = generateScript(base).split(
+  "\nfor command in git gh curl",
+)[0];
+const compatibilityProbe = `${scriptPrefix}\nprintf 'script-arg:%s\\n' "$1"\n`;
+const probeDir = await mkdtemp(join(tmpdir(), "mini-tunnel-sh-entry-"));
+const probePath = join(probeDir, "generated.sh");
+try {
+  await writeFile(probePath, compatibilityProbe, { mode: 0o700 });
+  const viaSh = spawnSync("/bin/dash", [probePath, "preserved"], {
+    encoding: "utf8",
+  });
+  assert.equal(viaSh.status, 0, viaSh.stderr);
+  assert.equal(viaSh.stdout, "script-arg:preserved\n");
+  const withoutBash = spawnSync("/bin/dash", [probePath], {
+    encoding: "utf8",
+    env: { PATH: "/mini-tunnel-test-no-bash" },
+  });
+  assert.equal(withoutBash.status, 1);
+  assert.match(withoutBash.stderr, /This installer requires Bash/);
+} finally {
+  await rm(probeDir, { recursive: true, force: true });
+}
 assert.match(
   generateScript({ ...base, coordinatorMode: "custom" }),
   /Source: custom Coordinator/,
