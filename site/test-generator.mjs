@@ -223,6 +223,11 @@ assert.equal(
   0,
 );
 const siteHtml = await readFile(new URL("./index.html", import.meta.url), "utf8");
+const appSource = await readFile(new URL("./app.mjs", import.meta.url), "utf8");
+assert.match(siteHtml, /id="reveal-admin-token"/);
+assert.match(siteHtml, /id="copy-admin-token"/);
+assert.match(appSource, /navigator\.clipboard\.writeText\(token\)/);
+assert.match(appSource, /input\.type = reveal \? "text" : "password"/);
 for (const archive of [
   "mini-tunnel-macos-x86_64.tar.gz",
   "mini-tunnel-macos-aarch64.tar.gz",

@@ -178,8 +178,9 @@ $("online-create-network").addEventListener("click", async () => {
     });
     $("networkId").value = created.network_id;
     $("online-admin-token").value = created.admin_token;
+    $("copy-admin-token").disabled = false;
     $("online-create-invite").disabled = false;
-    $("online-setup-status").textContent = `网络已创建：${created.network_id}。管理员令牌只在当前页面内存中；请立即生成设备邀请。`;
+    $("online-setup-status").textContent = `网络已创建：${created.network_id}。管理员密钥已填入下方，请先复制保存，再为设备生成邀请。`;
     updatePreview();
     updateNetworkCommand();
   } catch (error) {
@@ -196,7 +197,24 @@ $("online-create-network").addEventListener("click", async () => {
   }
 });
 $("online-admin-token").addEventListener("input", (event) => {
-  $("online-create-invite").disabled = !event.target.value.trim();
+  const hasToken = Boolean(event.target.value.trim());
+  $("online-create-invite").disabled = !hasToken;
+  $("copy-admin-token").disabled = !hasToken;
+});
+$("reveal-admin-token").addEventListener("click", (event) => {
+  const input = $("online-admin-token");
+  const reveal = input.type === "password";
+  input.type = reveal ? "text" : "password";
+  event.currentTarget.textContent = reveal ? "隐藏" : "显示";
+  event.currentTarget.setAttribute("aria-pressed", String(reveal));
+});
+$("copy-admin-token").addEventListener("click", async () => {
+  const token = $("online-admin-token").value.trim();
+  if (!token) return;
+  await navigator.clipboard.writeText(token);
+  $("copy-admin-token").textContent = "已复制 ✓";
+  $("online-setup-status").textContent = "管理员密钥已复制。请保存在安全位置，切勿分享给普通节点。";
+  setTimeout(() => { $("copy-admin-token").textContent = "复制"; }, 1800);
 });
 $("online-create-invite").addEventListener("click", async () => {
   const value = config();

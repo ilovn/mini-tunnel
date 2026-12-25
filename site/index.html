@@ -161,9 +161,9 @@
                     <small id="online-setup-status" role="status">输入 Coordinator 地址后，可在线创建网络。管理员凭据仅保存在当前页面内存。</small>
                   </div>
                   <label class="field full">
-                    <span>已有网络管理员令牌（可选）</span>
-                    <input id="online-admin-token" type="password" autocomplete="off" spellcheck="false" placeholder="创建网络后自动填入；刷新页面后需重新粘贴" />
-                    <small>令牌不会保存到浏览器存储或发送到本网站服务器。请仅在可信设备使用。</small>
+                    <span>管理员密钥</span>
+                    <div class="id-input-row"><input id="online-admin-token" type="password" autocomplete="off" spellcheck="false" placeholder="创建网络成功后会自动填入" /><button type="button" id="reveal-admin-token" class="inline-button" aria-pressed="false">显示</button><button type="button" id="copy-admin-token" class="inline-button" disabled>复制</button></div>
+                    <small>创建成功后请复制并妥善保存。密钥不会保存到浏览器；刷新页面后无法找回。不要把管理员密钥发给普通节点。</small>
                   </label>
                   <label class="field"
                     ><span>IPv4 网段</span
