@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import {
   generateNetworkCreateCommand,
   generateNetworkId,
+  generatePrivateCidr,
   generateScript,
   validateConfig,
   validateNetworkSetup,
@@ -192,6 +193,14 @@ const networkSetup = {
   cidr: "10.77.0.0/24",
 };
 assert.deepEqual(validateNetworkSetup(networkSetup), {});
+const suggestedCidr = generatePrivateCidr({
+  getRandomValues(bytes) {
+    bytes.set([4, 5]);
+    return bytes;
+  },
+});
+assert.equal(suggestedCidr, "10.5.5.0/24");
+assert.equal(validateNetworkSetup({ ...networkSetup, cidr: suggestedCidr }).cidr, undefined);
 assert.ok(
   validateNetworkSetup({ ...networkSetup, coordinatorUrl: "" }).coordinatorUrl,
 );

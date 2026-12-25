@@ -17,6 +17,11 @@ export function generateNetworkId(randomSource = globalThis.crypto) {
   return `${hex.slice(0, 4).join("")}-${hex.slice(4, 6).join("")}-${hex.slice(6, 8).join("")}-${hex.slice(8, 10).join("")}-${hex.slice(10).join("")}`;
 }
 
+export function generatePrivateCidr(randomSource = globalThis.crypto) {
+  const bytes = randomSource.getRandomValues(new Uint8Array(2));
+  return `10.${1 + (bytes[0] % 254)}.${bytes[1]}.0/24`;
+}
+
 export function validateNetworkSetup({
   networkId,
   coordinatorUrl,

@@ -1,6 +1,7 @@
 import {
   generateNetworkCreateCommand,
   generateNetworkId,
+  generatePrivateCidr,
   generateScript,
   validateConfig,
   validateNetworkSetup,
@@ -147,6 +148,11 @@ $("generate-id-button").addEventListener("click", () => {
   updatePreview();
   updateNetworkCommand();
 });
+$("suggest-cidr-button").addEventListener("click", () => {
+  $("networkCidr").value = generatePrivateCidr();
+  updateNetworkCommand();
+  $("online-setup-status").textContent = `已建议网段 ${$("networkCidr").value}；确认后点击“创建网络”。`;
+});
 $("online-create-network").addEventListener("click", async () => {
   const values = {
     networkId: $("networkId").value.trim() || generateNetworkId(),
@@ -177,7 +183,14 @@ $("online-create-network").addEventListener("click", async () => {
     updatePreview();
     updateNetworkCommand();
   } catch (error) {
-    $("online-setup-status").textContent = error.message;
+    if (/cidr overlaps an existing network/i.test(error.message)) {
+      const suggestion = generatePrivateCidr();
+      $("networkCidr").value = suggestion;
+      updateNetworkCommand();
+      $("online-setup-status").textContent = `当前网段与已有网络重叠，已建议更换为 ${suggestion}。确认后再次点击“创建网络”。`;
+    } else {
+      $("online-setup-status").textContent = error.message;
+    }
   } finally {
     button.disabled = false;
   }

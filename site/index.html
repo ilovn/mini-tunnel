@@ -167,8 +167,8 @@
                   </label>
                   <label class="field"
                     ><span>IPv4 网段</span
-                    ><input id="networkCidr" value="10.77.0.0/24" /><small
-                      >RFC1918 私网，掩码 /16–/30</small
+                    ><div class="id-input-row"><input id="networkCidr" value="10.77.0.0/24" /><button type="button" id="suggest-cidr-button" class="inline-button">随机换一个</button></div><small
+                      >RFC1918 私网，掩码 /16–/30；与已有网络冲突时可随机换段</small
                     ><span class="error" data-error="cidr"></span
                   ></label>
                   <div class="network-command full">
