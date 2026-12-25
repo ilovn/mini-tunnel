@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import plistlib
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,6 +12,17 @@ from upgrade_peer_macos import MacUpgradeConfig, UpgradeError, upgrade
 
 
 class MacUpgradeTests(unittest.TestCase):
+    def test_upgrade_cli_help_starts_without_platform_mutation(self) -> None:
+        script = Path(__file__).with_name("upgrade_peer_macos.py")
+        result = subprocess.run(
+            [sys.executable, str(script), "--help"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--instance", result.stdout)
+
     def setUp(self) -> None:
         self.temp = tempfile.TemporaryDirectory(prefix="mini-tunnel-mac-upgrade-")
         root = Path(self.temp.name)
