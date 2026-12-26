@@ -689,7 +689,7 @@ fn serve_peer_status(listener: tokio::net::TcpListener) -> tokio::task::JoinHand
 
 fn validate_mesh_relay_standby(
     enabled: bool,
-    relay_server: Option<SocketAddr>,
+    relay_server: Option<&str>,
 ) -> Result<(), &'static str> {
     if enabled && relay_server.is_none() {
         Err("--relay-standby requires --relay-server")
@@ -1424,8 +1424,8 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     coordinator_url,
                 } => {
                     let relay_endpoints = RelayEndpoints {
-                        tcp: resolve_relay_endpoint(relay_server.as_deref()).await?,
-                        udp: resolve_relay_endpoint(udp_relay_server.as_deref()).await?,
+                        tcp: relay_server.map(Into::into),
+                        udp: udp_relay_server.map(Into::into),
                     };
                     let _status_server = serve_peer_status(bind_peer_status_listener().await?);
                     let identity =
@@ -1457,7 +1457,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                                 &network_id,
                                 &identity,
                                 peer_key,
-                                relay_endpoints,
+                                relay_endpoints.clone(),
                                 &coordinator_url,
                             )
                             .await?;
@@ -1467,7 +1467,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                                 network_id.clone(),
                                 coordinator_url.clone(),
                                 peer.clone(),
-                                relay_endpoints,
+                                relay_endpoints.clone(),
                             );
                             let accept_tasks = spawn_single_peer_acceptors(
                                 endpoint.clone(),
@@ -1525,8 +1525,8 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     coordinator_url,
                 } => {
                     let relay_endpoints = RelayEndpoints {
-                        tcp: resolve_relay_endpoint(relay_server.as_deref()).await?,
-                        udp: resolve_relay_endpoint(udp_relay_server.as_deref()).await?,
+                        tcp: relay_server.map(Into::into),
+                        udp: udp_relay_server.map(Into::into),
                     };
                     let _status_server = serve_peer_status(bind_peer_status_listener().await?);
                     let identity =
@@ -1579,18 +1579,18 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                                 match tokio::time::timeout(Duration::from_secs(35), accept_direct).await {
                                     Ok(result) => result?,
                                     Err(_) => {
-                                        if let Some(relay) = relay_endpoints.udp {
-                                            match connect_peer_via_udp_relay(relay, &coordinator_url, &network_id, &identity, &peer).await {
+                                        if let Some(relay) = relay_endpoints.udp.clone() {
+                                            match connect_peer_via_udp_relay(&relay, &coordinator_url, &network_id, &identity, &peer).await {
                                                 Ok(channel) => channel,
                                                 Err(error) => {
                                                     eprintln!("UDP relay failed, trying TCP relay: {error}");
-                                                    if let Some(relay) = relay_endpoints.tcp {
-                                                        connect_peer_via_relay(relay, &coordinator_url, &network_id, &identity, &peer).await?
+                                                    if let Some(relay) = relay_endpoints.tcp.clone() {
+                                                        connect_peer_via_relay(&relay, &coordinator_url, &network_id, &identity, &peer).await?
                                                     } else { return Err(error.into()); }
                                                 }
                                             }
-                                        } else if let Some(relay) = relay_endpoints.tcp {
-                                            connect_peer_via_relay(relay, &coordinator_url, &network_id, &identity, &peer).await?
+                                        } else if let Some(relay) = relay_endpoints.tcp.clone() {
+                                            connect_peer_via_relay(&relay, &coordinator_url, &network_id, &identity, &peer).await?
                                         } else { return Err("no peer accepted before timeout".into()); }
                                     }
                                 }
@@ -1625,7 +1625,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                                 network_id.clone(),
                                 coordinator_url.clone(),
                                 peer.clone(),
-                                relay_endpoints,
+                                relay_endpoints.clone(),
                             );
                             let accept_tasks = spawn_single_peer_acceptors(
                                 endpoint.clone(),
@@ -1682,10 +1682,10 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     coordinator_url,
                 } => {
                     let relay_endpoints = RelayEndpoints {
-                        tcp: resolve_relay_endpoint(relay_server.as_deref()).await?,
-                        udp: resolve_relay_endpoint(udp_relay_server.as_deref()).await?,
+                        tcp: relay_server.map(Into::into),
+                        udp: udp_relay_server.map(Into::into),
                     };
-                    validate_mesh_relay_standby(relay_standby, relay_endpoints.tcp)?;
+                    validate_mesh_relay_standby(relay_standby, relay_endpoints.tcp.as_deref())?;
                     let status_listener = bind_peer_status_listener().await?;
                     let identity = mini_tunnel_agent::Identity::load_or_create()?;
                     let (local_ipv4, prefix_len) =
@@ -1724,7 +1724,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                             network_id.clone(),
                             coordinator_url.clone(),
                             peer.clone(),
-                            relay_endpoints,
+                            relay_endpoints.clone(),
                         );
                         accepted_peer_senders.insert(peer.device_id.clone(), accepted_peer_tx);
                         peer_connectors.insert(peer.device_id.clone(), connector);
@@ -1734,6 +1734,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         let network_id = network_id.clone();
                         let coordinator_url = coordinator_url.clone();
                         let ice_monitor_tx = ice_monitor_tx.clone();
+                        let relay_endpoints = relay_endpoints.clone();
                         attempts.spawn(async move {
                             let result = connect_mesh_peer(
                                 &endpoint,
@@ -1741,7 +1742,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                                 &coordinator_url,
                                 &identity,
                                 &peer,
-                                relay_endpoints,
+                                relay_endpoints.clone(),
                                 MeshPeerConnectOptions {
                                     reliable_only: false,
                                     ice_probe_validation: IceProbeValidation::ElectedMeshInitial,
@@ -3171,10 +3172,10 @@ fn log_route_cleanup_errors(context: &str, errors: &[mini_tunnel_agent::routing:
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct RelayEndpoints {
-    tcp: Option<SocketAddr>,
-    udp: Option<SocketAddr>,
+    tcp: Option<std::sync::Arc<str>>,
+    udp: Option<std::sync::Arc<str>>,
 }
 
 async fn resolve_relay_endpoint(endpoint: Option<&str>) -> io::Result<Option<SocketAddr>> {
@@ -3184,12 +3185,21 @@ async fn resolve_relay_endpoint(endpoint: Option<&str>) -> io::Result<Option<Soc
     if let Ok(address) = endpoint.parse::<SocketAddr>() {
         return Ok(Some(address));
     }
-    let mut addresses = tokio::net::lookup_host(endpoint).await.map_err(|error| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            format!("could not resolve relay endpoint {endpoint}: {error}"),
-        )
-    })?;
+    let mut addresses =
+        tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host(endpoint))
+            .await
+            .map_err(|_| {
+                io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    format!("relay DNS lookup timed out for {endpoint}"),
+                )
+            })?
+            .map_err(|error| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("could not resolve relay endpoint {endpoint}: {error}"),
+                )
+            })?;
     addresses.next().map(Some).ok_or_else(|| {
         io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -3199,12 +3209,14 @@ async fn resolve_relay_endpoint(endpoint: Option<&str>) -> io::Result<Option<Soc
 }
 
 fn udp_recovery_probe_endpoints(
-    relay_endpoints: RelayEndpoints,
+    relay_endpoints: &RelayEndpoints,
     try_udp_relay: bool,
 ) -> RelayEndpoints {
     RelayEndpoints {
         tcp: None,
-        udp: try_udp_relay.then_some(relay_endpoints.udp).flatten(),
+        udp: try_udp_relay
+            .then_some(relay_endpoints.udp.clone())
+            .flatten(),
     }
 }
 
@@ -3220,7 +3232,7 @@ fn reject_unnominated_ice_udp_channel(
     udp_candidate_requires_ice_consent(ice_enabled, transport) && !has_ice_consent_monitor
 }
 
-fn mesh_reconnect_direct_wait(relay_endpoints: RelayEndpoints, force_reliable: bool) -> Duration {
+fn mesh_reconnect_direct_wait(relay_endpoints: &RelayEndpoints, force_reliable: bool) -> Duration {
     if force_reliable && relay_endpoints.tcp.is_some() {
         // Both peers commonly request fallback together. Keep this accept grace
         // short so they do not wait in lockstep before pairing their relay tickets.
@@ -3310,16 +3322,22 @@ async fn connect_tunnel_peer(
             Err(mini_tunnel_agent::IdentityError::UnauthorizedPeer)
         }
         Err(direct_error) => {
-            let channel = if let Some(relay) = relay_endpoints.udp {
-                match connect_peer_via_udp_relay(relay, coordinator_url, network_id, identity, peer)
-                    .await
+            let channel = if let Some(relay) = relay_endpoints.udp.clone() {
+                match connect_peer_via_udp_relay(
+                    &relay,
+                    coordinator_url,
+                    network_id,
+                    identity,
+                    peer,
+                )
+                .await
                 {
                     Ok(channel) => channel,
                     Err(udp_error) => {
                         tracing::warn!(%udp_error, "UDP relay failed; trying TCP relay");
-                        if let Some(relay) = relay_endpoints.tcp {
+                        if let Some(relay) = relay_endpoints.tcp.clone() {
                             connect_peer_via_relay(
-                                relay,
+                                &relay,
                                 coordinator_url,
                                 network_id,
                                 identity,
@@ -3331,8 +3349,8 @@ async fn connect_tunnel_peer(
                         }
                     }
                 }
-            } else if let Some(relay) = relay_endpoints.tcp {
-                connect_peer_via_relay(relay, coordinator_url, network_id, identity, peer).await?
+            } else if let Some(relay) = relay_endpoints.tcp.clone() {
+                connect_peer_via_relay(&relay, coordinator_url, network_id, identity, peer).await?
             } else {
                 return Err(mini_tunnel_agent::IdentityError::Transport(
                     direct_error.to_string(),
@@ -3791,10 +3809,12 @@ async fn connect_mesh_via_relays(
     identity: &mini_tunnel_agent::Identity,
     peer: &PeerInfo,
 ) -> Result<mini_tunnel_agent::PeerChannel, MeshConnectAttemptError> {
-    let tcp = relay_endpoints.tcp;
-    let udp = (!reliable_only).then_some(relay_endpoints.udp).flatten();
+    let tcp = relay_endpoints.tcp.clone();
+    let udp = (!reliable_only)
+        .then_some(relay_endpoints.udp.clone())
+        .flatten();
     let udp_attempt = async {
-        let relay = udp.ok_or_else(|| {
+        let relay = udp.as_deref().ok_or_else(|| {
             MeshConnectAttemptError::Failed("UDP Relay is not configured".to_owned())
         })?;
         connect_peer_via_udp_relay(relay, coordinator_url, network_id, identity, peer)
@@ -3807,7 +3827,7 @@ async fn connect_mesh_via_relays(
             })
     };
     let tcp_attempt = async {
-        let relay = tcp.ok_or_else(|| {
+        let relay = tcp.as_deref().ok_or_else(|| {
             MeshConnectAttemptError::Failed("TCP Relay is not configured".to_owned())
         })?;
         connect_peer_via_relay(relay, coordinator_url, network_id, identity, peer)
@@ -3819,7 +3839,7 @@ async fn connect_mesh_via_relays(
                 error => MeshConnectAttemptError::Failed(format!("TCP Relay: {error}")),
             })
     };
-    match (udp, tcp) {
+    match (udp.as_deref(), tcp.as_deref()) {
         (Some(_), Some(_)) => race_mesh_connect_attempts(udp_attempt, tcp_attempt).await,
         (Some(_), None) => udp_attempt.await,
         (None, Some(_)) => tcp_attempt.await,
@@ -3982,7 +4002,7 @@ async fn connect_mesh_peer(
             .await;
         }
         connect_mesh_via_relays(
-            relay_endpoints,
+            relay_endpoints.clone(),
             options.reliable_only,
             coordinator_url,
             network_id,
@@ -4155,6 +4175,7 @@ fn build_mesh_peer_connectors(
         let network_id = network_id.clone();
         let coordinator_url = coordinator_url.clone();
         let peer = peer.clone();
+        let relay_endpoints = relay_endpoints.clone();
         std::sync::Arc::new(
             move |force_reliable| -> mini_tunnel_agent::tunnel::PeerConnectFuture {
                 let endpoint = endpoint.clone();
@@ -4162,6 +4183,7 @@ fn build_mesh_peer_connectors(
                 let network_id = network_id.clone();
                 let coordinator_url = coordinator_url.clone();
                 let peer = peer.clone();
+                let relay_endpoints = relay_endpoints.clone();
                 Box::pin(async move {
                     connect_mesh_peer(
                         &endpoint,
@@ -4169,7 +4191,7 @@ fn build_mesh_peer_connectors(
                         &coordinator_url,
                         &identity,
                         &peer,
-                        relay_endpoints,
+                        relay_endpoints.clone(),
                         MeshPeerConnectOptions {
                             reliable_only: force_reliable,
                             ice_probe_validation: IceProbeValidation::InitialConnection,
@@ -4188,6 +4210,7 @@ fn build_mesh_peer_connectors(
         let coordinator_url = coordinator_url.clone();
         let network_id = network_id.clone();
         let peer = peer.clone();
+        let relay_endpoints = relay_endpoints.clone();
         std::sync::Arc::new(
             move |force_reliable| -> mini_tunnel_agent::tunnel::PeerConnectFuture {
                 let receiver = std::sync::Arc::clone(&receiver);
@@ -4196,8 +4219,9 @@ fn build_mesh_peer_connectors(
                 let coordinator_url = coordinator_url.clone();
                 let network_id = network_id.clone();
                 let peer = peer.clone();
+                let relay_endpoints = relay_endpoints.clone();
                 Box::pin(async move {
-                    let direct_wait = mesh_reconnect_direct_wait(relay_endpoints, force_reliable);
+                    let direct_wait = mesh_reconnect_direct_wait(&relay_endpoints, force_reliable);
                     let accepted = if !force_reliable && endpoint.ice.is_some() {
                         receive_ice_validated_reconnect_channel(
                             &endpoint,
@@ -4223,9 +4247,9 @@ fn build_mesh_peer_connectors(
                     if let Some(channel) = accepted {
                         return Ok(channel);
                     }
-                    if !force_reliable && let Some(relay) = relay_endpoints.udp {
+                    if !force_reliable && let Some(relay) = relay_endpoints.udp.clone() {
                         match connect_peer_via_udp_relay(
-                            relay,
+                            &relay,
                             &coordinator_url,
                             &network_id,
                             &identity,
@@ -4236,9 +4260,9 @@ fn build_mesh_peer_connectors(
                             Ok(channel) => Ok(channel),
                             Err(udp_error) => {
                                 tracing::warn!(%udp_error, "UDP relay failed; trying TCP relay");
-                                if let Some(relay) = relay_endpoints.tcp {
+                                if let Some(relay) = relay_endpoints.tcp.clone() {
                                     connect_peer_via_relay(
-                                        relay,
+                                        &relay,
                                         &coordinator_url,
                                         &network_id,
                                         &identity,
@@ -4250,9 +4274,9 @@ fn build_mesh_peer_connectors(
                                 }
                             }
                         }
-                    } else if let Some(relay) = relay_endpoints.tcp {
+                    } else if let Some(relay) = relay_endpoints.tcp.clone() {
                         connect_peer_via_relay(
-                            relay,
+                            &relay,
                             &coordinator_url,
                             &network_id,
                             &identity,
@@ -4275,6 +4299,7 @@ fn build_mesh_peer_connectors(
         let network_id = network_id.clone();
         let coordinator_url = coordinator_url.clone();
         let peer = peer.clone();
+        let relay_endpoints = relay_endpoints.clone();
         std::sync::Arc::new(
             move |try_udp_relay| -> mini_tunnel_agent::tunnel::PeerConnectFuture {
                 let endpoint = endpoint.clone();
@@ -4282,8 +4307,10 @@ fn build_mesh_peer_connectors(
                 let network_id = network_id.clone();
                 let coordinator_url = coordinator_url.clone();
                 let peer = peer.clone();
+                let relay_endpoints = relay_endpoints.clone();
                 Box::pin(async move {
-                    let probe_relays = udp_recovery_probe_endpoints(relay_endpoints, try_udp_relay);
+                    let probe_relays =
+                        udp_recovery_probe_endpoints(&relay_endpoints, try_udp_relay);
                     let dial_timeout = recovery_candidate_dial_timeout(
                         try_udp_relay,
                         relay_endpoints.udp.is_some(),
@@ -4327,7 +4354,7 @@ fn build_mesh_peer_connectors(
                         connection.channel,
                         require_ice_consent,
                         try_udp_relay,
-                        relay_endpoints,
+                        relay_endpoints.clone(),
                         coordinator_url,
                         network_id,
                         identity,
@@ -4344,6 +4371,7 @@ fn build_mesh_peer_connectors(
         let coordinator_url = coordinator_url.clone();
         let network_id = network_id.clone();
         let peer = peer.clone();
+        let relay_endpoints = relay_endpoints.clone();
         std::sync::Arc::new(
             move |try_udp_relay| -> mini_tunnel_agent::tunnel::PeerConnectFuture {
                 let receiver = std::sync::Arc::clone(&receiver);
@@ -4352,6 +4380,7 @@ fn build_mesh_peer_connectors(
                 let coordinator_url = coordinator_url.clone();
                 let network_id = network_id.clone();
                 let peer = peer.clone();
+                let relay_endpoints = relay_endpoints.clone();
                 Box::pin(async move {
                     let use_udp_relay = try_udp_relay && relay_endpoints.udp.is_some();
                     let direct_wait = if use_udp_relay {
@@ -4433,14 +4462,14 @@ fn build_mesh_peer_connectors(
                                 Err(mini_tunnel_agent::IdentityError::UnauthorizedPeer)
                             }
                             Err(direct_error) if use_udp_relay => {
-                                let relay = relay_endpoints.udp.expect("checked above");
+                                let relay = relay_endpoints.udp.clone().expect("checked above");
                                 tracing::debug!(
                                     peer_id = %peer.device_id,
                                     %direct_error,
                                     "direct recovery failed; trying authenticated UDP Relay"
                                 );
                                 connect_peer_via_udp_relay(
-                                    relay,
+                                    &relay,
                                     &coordinator_url,
                                     &network_id,
                                     &identity,
@@ -4458,7 +4487,7 @@ fn build_mesh_peer_connectors(
                                 channel,
                                 require_ice_consent,
                                 use_udp_relay,
-                                relay_endpoints,
+                                relay_endpoints.clone(),
                                 coordinator_url,
                                 network_id,
                                 identity,
@@ -4968,7 +4997,7 @@ fn spawn_mesh_membership_refresh_with_period(
                     network_id.clone(),
                     coordinator_url.clone(),
                     peer.clone(),
-                    relay_endpoints,
+                    relay_endpoints.clone(),
                 );
                 registry
                     .write()
@@ -5110,7 +5139,7 @@ async fn validate_recovery_candidate_with_configured_udp_relay(
 ) -> Result<mini_tunnel_agent::PeerChannel, mini_tunnel_agent::IdentityError> {
     let direct_candidate = candidate.transport_name() == "QUIC/UDP";
     let udp_relay_available = try_udp_relay && relay_endpoints.udp.is_some();
-    let relay = relay_endpoints.udp;
+    let relay = relay_endpoints.udp.clone();
     let peer_id = peer.device_id.clone();
     validate_recovery_candidate_with_udp_relay_fallback(
         candidate,
@@ -5126,7 +5155,8 @@ async fn validate_recovery_candidate_with_configured_udp_relay(
                     "UDP Relay is not configured".to_owned(),
                 ));
             };
-            connect_peer_via_udp_relay(relay, &coordinator_url, &network_id, &identity, &peer).await
+            connect_peer_via_udp_relay(&relay, &coordinator_url, &network_id, &identity, &peer)
+                .await
         },
     )
     .await
@@ -5683,12 +5713,16 @@ fn candidates_for_path(candidates: &[String], reliable_only: bool) -> Vec<String
 }
 
 async fn connect_peer_via_relay(
-    relay: SocketAddr,
+    relay: &str,
     coordinator_url: &str,
     network_id: &str,
     identity: &mini_tunnel_agent::Identity,
     peer: &PeerInfo,
 ) -> Result<mini_tunnel_agent::PeerChannel, mini_tunnel_agent::IdentityError> {
+    let relay = resolve_relay_endpoint(Some(relay))
+        .await
+        .map_err(|error| mini_tunnel_agent::IdentityError::Transport(error.to_string()))?
+        .expect("configured relay endpoint");
     let ticket = request_peer_relay_ticket(coordinator_url, network_id, identity, peer).await?;
     let peer_key = decode_peer_key(&peer.public_key)
         .map_err(|_| mini_tunnel_agent::IdentityError::UnauthorizedPeer)?;
@@ -5704,12 +5738,16 @@ async fn connect_peer_via_relay(
 }
 
 async fn connect_peer_via_udp_relay(
-    relay: SocketAddr,
+    relay: &str,
     coordinator_url: &str,
     network_id: &str,
     identity: &mini_tunnel_agent::Identity,
     peer: &PeerInfo,
 ) -> Result<mini_tunnel_agent::PeerChannel, mini_tunnel_agent::IdentityError> {
+    let relay = resolve_relay_endpoint(Some(relay))
+        .await
+        .map_err(|error| mini_tunnel_agent::IdentityError::Transport(error.to_string()))?
+        .expect("configured relay endpoint");
     let peer_key = decode_peer_key(&peer.public_key)
         .map_err(|_| mini_tunnel_agent::IdentityError::UnauthorizedPeer)?;
     tokio::time::timeout(
@@ -8071,18 +8109,18 @@ mod tests {
     #[test]
     fn reliable_recovery_probe_adds_udp_relay_without_tcp_relay() {
         let configured = RelayEndpoints {
-            tcp: Some("127.0.0.1:45573".parse().unwrap()),
-            udp: Some("127.0.0.1:45574".parse().unwrap()),
+            tcp: Some("127.0.0.1:45573".into()),
+            udp: Some("127.0.0.1:45574".into()),
         };
         assert_eq!(
-            udp_recovery_probe_endpoints(configured, true),
+            udp_recovery_probe_endpoints(&configured, true),
             RelayEndpoints {
                 tcp: None,
-                udp: configured.udp,
+                udp: configured.udp.clone(),
             }
         );
         assert_eq!(
-            udp_recovery_probe_endpoints(configured, false),
+            udp_recovery_probe_endpoints(&configured, false),
             RelayEndpoints::default(),
             "a UDP-active path should probe only for direct recovery"
         );
@@ -8104,48 +8142,48 @@ mod tests {
     #[test]
     fn mesh_reconnect_starts_available_tcp_relay_without_long_grace() {
         let tcp_relay = RelayEndpoints {
-            tcp: Some("127.0.0.1:45573".parse().unwrap()),
+            tcp: Some("127.0.0.1:45573".into()),
             udp: None,
         };
-        let wait = mesh_reconnect_direct_wait(tcp_relay, true);
+        let wait = mesh_reconnect_direct_wait(&tcp_relay, true);
         assert_eq!(wait, Duration::from_millis(250));
         assert!(wait < mini_tunnel_relay::DEFAULT_PAIR_TIMEOUT);
 
         let both_relays = RelayEndpoints {
-            tcp: tcp_relay.tcp,
-            udp: Some("127.0.0.1:45574".parse().unwrap()),
+            tcp: tcp_relay.tcp.clone(),
+            udp: Some("127.0.0.1:45574".into()),
         };
         let udp_relay = RelayEndpoints {
             tcp: None,
-            udp: both_relays.udp,
+            udp: both_relays.udp.clone(),
         };
         assert_eq!(
-            mesh_reconnect_direct_wait(both_relays, true),
+            mesh_reconnect_direct_wait(&both_relays, true),
             Duration::from_millis(250),
             "reliable fallback must not wait for UDP relay candidates"
         );
         assert_eq!(
-            mesh_reconnect_direct_wait(both_relays, false),
+            mesh_reconnect_direct_wait(&both_relays, false),
             Duration::from_secs(10),
             "normal recovery still allows the direct/UDP relay grace"
         );
         assert_eq!(
-            mesh_reconnect_direct_wait(udp_relay, false),
+            mesh_reconnect_direct_wait(&udp_relay, false),
             Duration::from_secs(10)
         );
 
         assert_eq!(
-            mesh_reconnect_direct_wait(RelayEndpoints::default(), true),
+            mesh_reconnect_direct_wait(&RelayEndpoints::default(), true),
             Duration::from_secs(35),
             "without a relay, retain the longer direct TCP accept window"
         );
         assert_eq!(
-            mesh_reconnect_direct_wait(RelayEndpoints::default(), false),
+            mesh_reconnect_direct_wait(&RelayEndpoints::default(), false),
             Duration::from_secs(65),
             "without any relay, preserve the direct-only grace"
         );
         assert_eq!(
-            mesh_reconnect_direct_wait(tcp_relay, false),
+            mesh_reconnect_direct_wait(&tcp_relay, false),
             Duration::from_secs(10),
             "failed non-reliable paths should not wait 65 seconds before TCP Relay pairing"
         );
@@ -11546,17 +11584,18 @@ mod tests {
             candidates: Vec::new(),
             ice_credentials: None,
         };
+        let relay_endpoint = relay_address.to_string();
         let (channel_a, channel_b) = tokio::time::timeout(Duration::from_secs(5), async {
             tokio::join!(
                 connect_peer_via_relay(
-                    relay_address,
+                    &relay_endpoint,
                     &coordinator_url,
                     &created.network_id,
                     &identity_a,
                     &peer_b,
                 ),
                 connect_peer_via_relay(
-                    relay_address,
+                    &relay_endpoint,
                     &coordinator_url,
                     &created.network_id,
                     &identity_b,
