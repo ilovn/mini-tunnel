@@ -102,19 +102,45 @@ systemd_version=$(systemctl --version | awk 'NR == 1 { print $2 }')
 [[ "$systemd_version" =~ ^[0-9]+$ ]] && ((systemd_version >= 247)) || die "systemd 247 or newer is required (found ${systemd_version:-unknown})"
 [[ -c /dev/net/tun ]] || die "/dev/net/tun is unavailable"
 
+# Serialize changes to the shared executable and systemd template.
+command -v flock >/dev/null || die "flock is required"
+lock_dir=/run/mini-tunnel
+lock_path="$lock_dir/peer-install-upgrade.lock"
+[[ ! -L "$lock_dir" ]] || die "unsafe peer lock directory"
+mkdir -p -m 0755 -- "$lock_dir"
+read -r lock_owner lock_mode < <(stat -c '%u %a' -- "$lock_dir")
+[[ "$lock_owner" == 0 && "$lock_mode" =~ ^[0-7]+$ ]] &&
+  (( (8#$lock_mode & 022) == 0 )) || die "unsafe peer lock directory ownership or permissions"
+[[ ! -L "$lock_path" && ( ! -e "$lock_path" || -f "$lock_path" ) ]] || die "unsafe peer lock file"
+(umask 077; touch -- "$lock_path")
+exec 9<>"$lock_path"
+flock -n 9 || die "another upgrade or install is running on this host"
+
 config_path="/etc/mini-tunnel/peer-${instance}.env"
 service_name="mini-tunnel-peer@${instance}.service"
 [[ ! -e "$config_path" ]] || die "$config_path already exists; refusing to overwrite an enrolled peer configuration"
 [[ -x "$binary" ]] || die "binary is not executable"
+
+shopt -s nullglob
+installed_configs=(/etc/mini-tunnel/peer-*.env)
+shopt -u nullglob
+if (( ${#installed_configs[@]} > 0 )); then
+  cmp -s -- "$binary" /usr/local/bin/mini-tunnel ||
+    die "another instance uses the shared binary; install with the same build"
+  cmp -s -- "$unit_source" /etc/systemd/system/mini-tunnel-peer@.service ||
+    die "another instance uses a different shared systemd template"
+fi
 
 if ! getent passwd mini-tunnel >/dev/null; then
   useradd --system --home-dir /var/lib/mini-tunnel --create-home --shell /usr/sbin/nologin mini-tunnel
 fi
 install -d -o root -g mini-tunnel -m 0750 /etc/mini-tunnel
 install -d -o mini-tunnel -g mini-tunnel -m 0700 /var/lib/mini-tunnel
-install -m 0755 -- "$binary" /usr/local/bin/mini-tunnel.new
-mv -f /usr/local/bin/mini-tunnel.new /usr/local/bin/mini-tunnel
-install -m 0644 -- "$unit_source" /etc/systemd/system/mini-tunnel-peer@.service
+if (( ${#installed_configs[@]} == 0 )); then
+  install -m 0755 -- "$binary" /usr/local/bin/mini-tunnel.new
+  mv -f /usr/local/bin/mini-tunnel.new /usr/local/bin/mini-tunnel
+  install -m 0644 -- "$unit_source" /etc/systemd/system/mini-tunnel-peer@.service
+fi
 install -d -m 0755 /usr/local/lib/mini-tunnel
 install -m 0755 -- "$uninstaller_source" /usr/local/lib/mini-tunnel/uninstall-peer.sh
 

@@ -38,6 +38,8 @@ The CI artifact mode requires `GITHUB_TOKEN` with Actions artifact read access; 
 
 ## Upgrade an installed peer
 
+Linux peer instances share the installed binary and systemd template. Adding an instance requires the same binary and template, and the single-instance upgrade command refuses to replace the shared binary when multiple instances are configured.
+
 Use `deploy/quick-upgrade-peer.sh` for an existing active instance. It requires one explicit source (`--release`, `--commit`, or `--run-id`) so an upgrade cannot silently select a stale `latest` release. The downloader verifies checksums and Sigstore provenance before the upgrade helper receives the prebuilt binary; no Rust toolchain or target-side compilation is used. For a CI artifact, provide a short-lived read-only Actions token through the environment:
 
 ```sh

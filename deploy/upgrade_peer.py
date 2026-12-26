@@ -393,7 +393,7 @@ def upgrade(
     lock_dir_stat = os.stat(config.lock_dir, follow_symlinks=False)
     if (config.require_root_ownership and lock_dir_stat.st_uid != 0) or lock_dir_stat.st_mode & 0o022:
         raise UpgradeError("upgrade lock directory must be root-owned and not group/world-writable")
-    lock_path = config.lock_dir / f"mini-tunnel-upgrade-{config.instance}.lock"
+    lock_path = config.lock_dir / "peer-install-upgrade.lock"
     descriptor = os.open(
         lock_path,
         os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0),
@@ -407,7 +407,18 @@ def upgrade(
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
-            raise UpgradeError(f"another upgrade is running for instance {config.instance}") from error
+            raise UpgradeError("another upgrade or install is running on this host") from error
+        if not config.service_config.exists():
+            raise UpgradeError(f"peer instance is not installed: missing {config.service_config}")
+        other_configs = sorted(
+            path.name for path in config.config_dir.glob("peer-*.env")
+            if path != config.service_config
+        )
+        if other_configs:
+            raise UpgradeError(
+                "cannot upgrade one instance while other instances share the installed binary: "
+                + ", ".join(other_configs)
+            )
         candidate = _stage_candidate(config)
         staged_config = UpgradeConfig(
             instance=config.instance,

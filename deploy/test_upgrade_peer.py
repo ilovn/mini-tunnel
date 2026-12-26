@@ -358,13 +358,20 @@ class UpgradePeerTests(unittest.TestCase):
         self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
         self.assertFalse(self.backup_dir.exists())
 
-    def test_refuses_concurrent_upgrade_for_same_instance(self) -> None:
+    def test_refuses_to_replace_binary_shared_by_multiple_instances(self) -> None:
+        (self.config.config_dir / "peer-other.env").touch()
+        with self.assertRaisesRegex(UpgradeError, "peer-other.env"):
+            self.run_upgrade()
+        self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
+        self.assertEqual(self.restarts, 0)
+
+    def test_refuses_upgrade_while_shared_install_lock_is_held(self) -> None:
         self.lock_dir.mkdir(mode=0o755)
-        lock_path = self.lock_dir / "mini-tunnel-upgrade-office.lock"
+        lock_path = self.lock_dir / "peer-install-upgrade.lock"
         descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            with self.assertRaisesRegex(UpgradeError, "another upgrade is running"):
+            with self.assertRaisesRegex(UpgradeError, "another upgrade or install is running"):
                 self.run_upgrade()
         finally:
             os.close(descriptor)
