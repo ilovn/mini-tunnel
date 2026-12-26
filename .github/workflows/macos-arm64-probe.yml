@@ -1,0 +1,40 @@
+name: Compare macOS ARM64 build runners
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      RUST_TARGET: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install the Rust target
+        run: rustup toolchain install stable --profile minimal --target "$RUST_TARGET"
+      - name: Build and validate the ARM64 executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo +stable build --locked --release --bin mini-tunnel --target "$RUST_TARGET"
+          binary="target/$RUST_TARGET/release/mini-tunnel"
+          test "$(lipo -archs "$binary")" = arm64
+          vtool -show-build "$binary"
+          if [[ "$(uname -m)" == arm64 ]]; then
+            "$binary" --version
+            "$binary" --help >/dev/null
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos-arm64-${{ matrix.runner }}
+          path: target/aarch64-apple-darwin/release/mini-tunnel
+          if-no-files-found: error
+          retention-days: 1
