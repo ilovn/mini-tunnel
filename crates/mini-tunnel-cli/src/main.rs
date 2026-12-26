@@ -3178,34 +3178,60 @@ struct RelayEndpoints {
     udp: Option<std::sync::Arc<str>>,
 }
 
-async fn resolve_relay_endpoint(endpoint: Option<&str>) -> io::Result<Option<SocketAddr>> {
-    let Some(endpoint) = endpoint else {
-        return Ok(None);
-    };
+async fn resolve_relay_endpoints(endpoint: &str) -> io::Result<Vec<SocketAddr>> {
     if let Ok(address) = endpoint.parse::<SocketAddr>() {
-        return Ok(Some(address));
+        return Ok(vec![address]);
     }
-    let mut addresses =
-        tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host(endpoint))
-            .await
-            .map_err(|_| {
-                io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!("relay DNS lookup timed out for {endpoint}"),
-                )
-            })?
-            .map_err(|error| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("could not resolve relay endpoint {endpoint}: {error}"),
-                )
-            })?;
-    addresses.next().map(Some).ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
+    let addresses = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host(endpoint))
+        .await
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("relay DNS lookup timed out for {endpoint}"),
+            )
+        })?
+        .map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("could not resolve relay endpoint {endpoint}: {error}"),
+            )
+        })?;
+    let mut candidates = Vec::new();
+    for address in addresses {
+        if !candidates.contains(&address) {
+            candidates.push(address);
+        }
+        if candidates.len() == 4 {
+            break;
+        }
+    }
+    if candidates.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
             format!("relay endpoint {endpoint} resolved to no addresses"),
-        )
-    })
+        ));
+    }
+    Ok(candidates)
+}
+
+async fn dial_relay_addresses<T, F, Fut>(
+    addresses: Vec<SocketAddr>,
+    mut dial: F,
+) -> Result<T, mini_tunnel_agent::IdentityError>
+where
+    F: FnMut(SocketAddr) -> Fut,
+    Fut: std::future::Future<Output = Result<T, mini_tunnel_agent::IdentityError>>,
+{
+    use mini_tunnel_agent::IdentityError;
+    let mut last_error = None;
+    for address in addresses {
+        match dial(address).await {
+            Ok(channel) => return Ok(channel),
+            Err(error @ IdentityError::UnauthorizedPeer) => return Err(error),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| IdentityError::Transport("no relay addresses".to_owned())))
 }
 
 fn udp_recovery_probe_endpoints(
@@ -5719,10 +5745,22 @@ async fn connect_peer_via_relay(
     identity: &mini_tunnel_agent::Identity,
     peer: &PeerInfo,
 ) -> Result<mini_tunnel_agent::PeerChannel, mini_tunnel_agent::IdentityError> {
-    let relay = resolve_relay_endpoint(Some(relay))
+    let addresses = resolve_relay_endpoints(relay)
         .await
-        .map_err(|error| mini_tunnel_agent::IdentityError::Transport(error.to_string()))?
-        .expect("configured relay endpoint");
+        .map_err(|error| mini_tunnel_agent::IdentityError::Transport(error.to_string()))?;
+    dial_relay_addresses(addresses, |address| {
+        connect_peer_via_relay_address(address, coordinator_url, network_id, identity, peer)
+    })
+    .await
+}
+
+async fn connect_peer_via_relay_address(
+    relay: SocketAddr,
+    coordinator_url: &str,
+    network_id: &str,
+    identity: &mini_tunnel_agent::Identity,
+    peer: &PeerInfo,
+) -> Result<mini_tunnel_agent::PeerChannel, mini_tunnel_agent::IdentityError> {
     let ticket = request_peer_relay_ticket(coordinator_url, network_id, identity, peer).await?;
     let peer_key = decode_peer_key(&peer.public_key)
         .map_err(|_| mini_tunnel_agent::IdentityError::UnauthorizedPeer)?;
@@ -5744,10 +5782,22 @@ async fn connect_peer_via_udp_relay(
     identity: &mini_tunnel_agent::Identity,
     peer: &PeerInfo,
 ) -> Result<mini_tunnel_agent::PeerChannel, mini_tunnel_agent::IdentityError> {
-    let relay = resolve_relay_endpoint(Some(relay))
+    let addresses = resolve_relay_endpoints(relay)
         .await
-        .map_err(|error| mini_tunnel_agent::IdentityError::Transport(error.to_string()))?
-        .expect("configured relay endpoint");
+        .map_err(|error| mini_tunnel_agent::IdentityError::Transport(error.to_string()))?;
+    dial_relay_addresses(addresses, |address| {
+        connect_peer_via_udp_relay_address(address, coordinator_url, network_id, identity, peer)
+    })
+    .await
+}
+
+async fn connect_peer_via_udp_relay_address(
+    relay: SocketAddr,
+    coordinator_url: &str,
+    network_id: &str,
+    identity: &mini_tunnel_agent::Identity,
+    peer: &PeerInfo,
+) -> Result<mini_tunnel_agent::PeerChannel, mini_tunnel_agent::IdentityError> {
     let peer_key = decode_peer_key(&peer.public_key)
         .map_err(|_| mini_tunnel_agent::IdentityError::UnauthorizedPeer)?;
     tokio::time::timeout(
@@ -9970,16 +10020,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn relay_dial_tries_next_address_after_transport_failure() {
+        use mini_tunnel_agent::IdentityError;
+        let first = "127.0.0.1:42001".parse().unwrap();
+        let second = "127.0.0.1:42002".parse().unwrap();
+        let result = dial_relay_addresses(vec![first, second], |address| async move {
+            if address == first {
+                Err(IdentityError::Transport("connection refused".into()))
+            } else {
+                Ok(address)
+            }
+        })
+        .await;
+        assert_eq!(result.unwrap(), second);
+        let result = dial_relay_addresses(vec![first, second], |address| async move {
+            assert_eq!(address, first);
+            Err::<(), _>(IdentityError::UnauthorizedPeer)
+        })
+        .await;
+        assert!(matches!(result, Err(IdentityError::UnauthorizedPeer)));
+    }
+
+    #[tokio::test]
     async fn relay_endpoint_resolution_supports_hostnames_and_numeric_addresses() {
-        let numeric = resolve_relay_endpoint(Some("127.0.0.1:42001"))
+        let numeric = resolve_relay_endpoints("127.0.0.1:42001")
             .await
             .expect("numeric endpoint should parse");
-        assert_eq!(numeric, Some("127.0.0.1:42001".parse().unwrap()));
+        assert_eq!(numeric, vec!["127.0.0.1:42001".parse().unwrap()]);
 
-        let hostname = resolve_relay_endpoint(Some("localhost:42003"))
+        let hostname = resolve_relay_endpoints("localhost:42003")
             .await
             .expect("localhost should resolve");
-        let hostname = hostname.expect("localhost should have an address");
+        let hostname = hostname[0];
         assert!(hostname.ip().is_loopback());
         assert_eq!(hostname.port(), 42003);
     }
