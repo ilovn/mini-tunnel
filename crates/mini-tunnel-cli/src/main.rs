@@ -497,10 +497,10 @@ enum TunnelCommand {
         bind: SocketAddr,
         /// Optional ticket-authorized relay TCP endpoint used after direct UDP/TCP attempts fail.
         #[arg(long, env = "MINI_TUNNEL_RELAY_SERVER")]
-        relay_server: Option<SocketAddr>,
+        relay_server: Option<String>,
         /// Optional ticket-authorized UDP relay endpoint tried before TCP relay.
         #[arg(long, env = "MINI_TUNNEL_UDP_RELAY_SERVER")]
-        udp_relay_server: Option<SocketAddr>,
+        udp_relay_server: Option<String>,
         /// RFC 8489 STUN server used to discover this UDP socket's mapped address; may be repeated (up to four).
         #[arg(long = "stun-server", action = clap::ArgAction::Append)]
         stun_servers: Vec<SocketAddr>,
@@ -536,10 +536,10 @@ enum TunnelCommand {
         bind: SocketAddr,
         /// Optional ticket-authorized relay TCP endpoint used when no direct peer connects.
         #[arg(long, env = "MINI_TUNNEL_RELAY_SERVER")]
-        relay_server: Option<SocketAddr>,
+        relay_server: Option<String>,
         /// Optional ticket-authorized UDP relay endpoint tried before TCP relay.
         #[arg(long, env = "MINI_TUNNEL_UDP_RELAY_SERVER")]
-        udp_relay_server: Option<SocketAddr>,
+        udp_relay_server: Option<String>,
         /// Optional TLS/TCP listener for fallback candidates such as tcp://198.51.100.2:443.
         #[arg(long)]
         tcp_bind: Option<SocketAddr>,
@@ -581,10 +581,10 @@ enum TunnelCommand {
         tcp_bind: Option<SocketAddr>,
         /// Optional ticket-authorized relay TCP endpoint used after direct UDP/TCP attempts fail.
         #[arg(long, env = "MINI_TUNNEL_RELAY_SERVER")]
-        relay_server: Option<SocketAddr>,
+        relay_server: Option<String>,
         /// Optional ticket-authorized UDP relay endpoint tried before TCP relay.
         #[arg(long, env = "MINI_TUNNEL_UDP_RELAY_SERVER")]
-        udp_relay_server: Option<SocketAddr>,
+        udp_relay_server: Option<String>,
         /// RFC 8489 STUN server used to discover this UDP socket's mapped address; may be repeated (up to four).
         #[arg(long = "stun-server", action = clap::ArgAction::Append)]
         stun_servers: Vec<SocketAddr>,
@@ -1419,8 +1419,8 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     coordinator_url,
                 } => {
                     let relay_endpoints = RelayEndpoints {
-                        tcp: relay_server,
-                        udp: udp_relay_server,
+                        tcp: resolve_relay_endpoint(relay_server.as_deref()).await?,
+                        udp: resolve_relay_endpoint(udp_relay_server.as_deref()).await?,
                     };
                     let _status_server = spawn_peer_status_server().await?;
                     let identity =
@@ -1520,8 +1520,8 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     coordinator_url,
                 } => {
                     let relay_endpoints = RelayEndpoints {
-                        tcp: relay_server,
-                        udp: udp_relay_server,
+                        tcp: resolve_relay_endpoint(relay_server.as_deref()).await?,
+                        udp: resolve_relay_endpoint(udp_relay_server.as_deref()).await?,
                     };
                     let _status_server = spawn_peer_status_server().await?;
                     let identity =
@@ -1676,11 +1676,11 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     manage_route,
                     coordinator_url,
                 } => {
-                    validate_mesh_relay_standby(relay_standby, relay_server)?;
                     let relay_endpoints = RelayEndpoints {
-                        tcp: relay_server,
-                        udp: udp_relay_server,
+                        tcp: resolve_relay_endpoint(relay_server.as_deref()).await?,
+                        udp: resolve_relay_endpoint(udp_relay_server.as_deref()).await?,
                     };
+                    validate_mesh_relay_standby(relay_standby, relay_endpoints.tcp)?;
                     let _status_server = spawn_peer_status_server().await?;
                     let identity = mini_tunnel_agent::Identity::load_or_create()?;
                     let (local_ipv4, prefix_len) =
@@ -3169,6 +3169,27 @@ fn log_route_cleanup_errors(context: &str, errors: &[mini_tunnel_agent::routing:
 struct RelayEndpoints {
     tcp: Option<SocketAddr>,
     udp: Option<SocketAddr>,
+}
+
+async fn resolve_relay_endpoint(endpoint: Option<&str>) -> io::Result<Option<SocketAddr>> {
+    let Some(endpoint) = endpoint else {
+        return Ok(None);
+    };
+    if let Ok(address) = endpoint.parse::<SocketAddr>() {
+        return Ok(Some(address));
+    }
+    let mut addresses = tokio::net::lookup_host(endpoint).await.map_err(|error| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("could not resolve relay endpoint {endpoint}: {error}"),
+        )
+    })?;
+    addresses.next().map(Some).ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("relay endpoint {endpoint} resolved to no addresses"),
+        )
+    })
 }
 
 fn udp_recovery_probe_endpoints(
@@ -9868,12 +9889,52 @@ mod tests {
                     udp_relay_server,
                     ..
                 } => {
-                    assert_eq!(relay_server, Some("127.0.0.1:42001".parse().unwrap()));
-                    assert_eq!(udp_relay_server, Some("127.0.0.1:42003".parse().unwrap()));
+                    assert_eq!(relay_server.as_deref(), Some("127.0.0.1:42001"));
+                    assert_eq!(udp_relay_server.as_deref(), Some("127.0.0.1:42003"));
                 }
                 _ => panic!("expected connect or listen command"),
             }
         }
+    }
+
+    #[test]
+    fn relay_endpoint_cli_accepts_hostnames() {
+        let cli = Cli::try_parse_from([
+            "mini-tunnel",
+            "peer",
+            "tunnel",
+            "mesh",
+            "--network-id",
+            "office",
+            "--relay-server",
+            "relay.example.net:42001",
+        ])
+        .expect("hostname relay endpoint should parse");
+        let Command::Peer {
+            command:
+                PeerCommand::Tunnel {
+                    command: TunnelCommand::Mesh { relay_server, .. },
+                },
+        } = cli.command
+        else {
+            panic!("expected peer mesh command");
+        };
+        assert_eq!(relay_server.as_deref(), Some("relay.example.net:42001"));
+    }
+
+    #[tokio::test]
+    async fn relay_endpoint_resolution_supports_hostnames_and_numeric_addresses() {
+        let numeric = resolve_relay_endpoint(Some("127.0.0.1:42001"))
+            .await
+            .expect("numeric endpoint should parse");
+        assert_eq!(numeric, Some("127.0.0.1:42001".parse().unwrap()));
+
+        let hostname = resolve_relay_endpoint(Some("localhost:42003"))
+            .await
+            .expect("localhost should resolve");
+        let hostname = hostname.expect("localhost should have an address");
+        assert!(hostname.ip().is_loopback());
+        assert_eq!(hostname.port(), 42003);
     }
 
     #[test]
@@ -10020,7 +10081,7 @@ mod tests {
             panic!("expected peer mesh command");
         };
         assert!(relay_standby);
-        assert_eq!(relay_server, Some("127.0.0.1:42001".parse().unwrap()));
+        assert_eq!(relay_server.as_deref(), Some("127.0.0.1:42001"));
     }
 
     #[test]
