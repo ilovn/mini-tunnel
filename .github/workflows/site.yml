@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'deploy/**'
       - '.github/workflows/site.yml'
   workflow_dispatch:
 
@@ -23,6 +24,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Record deployment tools commit
+        run: printf 'export const deploymentCommit = "%s";\n' "$GITHUB_SHA" > site/deployment-commit.mjs
 
       - name: Validate setup generator
         run: node site/test-generator.mjs

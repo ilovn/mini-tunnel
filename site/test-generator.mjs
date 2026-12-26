@@ -11,6 +11,7 @@ import {
   validateConfig,
   validateNetworkSetup,
 } from "./generator.mjs";
+import { deploymentCommit } from "./deployment-commit.mjs";
 import { createInvite, createNetwork } from "./coordinator.mjs";
 
 const base = {
@@ -91,6 +92,17 @@ const macUpgradeScript = generateScript({
   versionMode: "latest",
 });
 assert.match(macUpgradeScript, /quick-upgrade-peer-macos\.sh/);
+assert.match(deploymentCommit, /^[a-f0-9]{40}$/);
+for (const script of [generateScript(base), macUpgradeScript]) {
+  assert.ok(script.includes(`deployment_commit='${deploymentCommit}'`));
+  const fetch = script.indexOf('git fetch --quiet --no-tags --depth 1 "$repository_url" "$deployment_commit"');
+  const verify = script.indexOf('git rev-parse --verify FETCH_HEAD');
+  const checkout = script.indexOf('checkout --quiet --detach "$deployment_commit"');
+  const execute = script.indexOf("./deploy/quick-");
+  assert.ok(fetch >= 0 && verify > fetch && checkout > verify && execute > checkout);
+  assert.doesNotMatch(script, /git clone/);
+}
+
 assert.match(macUpgradeScript, /--release 'latest'/);
 assert.match(macUpgradeScript, /preserved/);
 assert.doesNotMatch(macUpgradeScript, /invite-token|quick-install-peer\.sh/);

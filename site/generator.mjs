@@ -1,3 +1,5 @@
+import { deploymentCommit } from "./deployment-commit.mjs";
+
 const UUID =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const INSTANCE = /^[a-zA-Z0-9_-]{1,48}$/;
@@ -190,6 +192,18 @@ export function validateConfig(config) {
 
 const sh = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
 
+// Verify the fetched commit before checking out or running its deployment tools.
+const checkoutDeploymentTools = () => `deployment_commit=${sh(deploymentCommit)}
+git init --quiet "$tmp_dir/mini-tunnel"
+cd "$tmp_dir/mini-tunnel"
+git fetch --quiet --no-tags --depth 1 "$repository_url" "$deployment_commit"
+if [ "$(git rev-parse --verify FETCH_HEAD)" != "$deployment_commit" ]; then
+  echo 'Deployment tools do not match the expected Git commit.' >&2
+  exit 1
+fi
+git -c core.hooksPath=/dev/null checkout --quiet --detach "$deployment_commit"
+`;
+
 export function generateScript(config) {
   if (config.platform === "macos" && config.installAction === "upgrade")
     return generateMacUpgradeScript(config);
@@ -282,9 +296,7 @@ if [[ -n "$github_mirror_prefix" ]]; then
 else
   repository_url=https://github.com/ilovn/mini-tunnel.git
 fi
-git clone --quiet --depth 1 "$repository_url" "$tmp_dir/mini-tunnel"
-cd "$tmp_dir/mini-tunnel"
-./deploy/quick-install-peer.sh \\
+${checkoutDeploymentTools()}./deploy/quick-install-peer.sh \\
   '--platform' ${sh(platform)} \\
   ${shellArgs}
 `;
@@ -321,9 +333,7 @@ if [[ -n "$github_mirror_prefix" ]]; then
 else
   repository_url=https://github.com/ilovn/mini-tunnel.git
 fi
-git clone --quiet --depth 1 "$repository_url" "$tmp_dir/mini-tunnel"
-cd "$tmp_dir/mini-tunnel"
-./deploy/quick-upgrade-peer-macos.sh \\
+${checkoutDeploymentTools()}./deploy/quick-upgrade-peer-macos.sh \\
   --release ${sh(release)} \\
   --arch ${sh(config.arch)} \\
   --repo 'ilovn/mini-tunnel' \\
