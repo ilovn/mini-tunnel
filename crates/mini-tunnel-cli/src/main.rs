@@ -663,23 +663,28 @@ fn validate_status_address(address: SocketAddr) -> Result<(), &'static str> {
     }
 }
 
-async fn spawn_peer_status_server()
--> Result<tokio::task::JoinHandle<()>, Box<dyn std::error::Error + Send + Sync>> {
+async fn bind_peer_status_listener()
+-> Result<tokio::net::TcpListener, Box<dyn std::error::Error + Send + Sync>> {
     let address = std::env::var("MINI_TUNNEL_STATUS_LISTEN")
         .unwrap_or_else(|_| "127.0.0.1:42003".to_owned())
         .parse::<SocketAddr>()?;
     validate_status_address(address)?;
-    let listener = tokio::net::TcpListener::bind(address).await?;
-    let address = listener.local_addr()?;
-    println!("Live peer status available at http://{address}/status and /metrics");
+    Ok(tokio::net::TcpListener::bind(address).await?)
+}
+
+fn serve_peer_status(listener: tokio::net::TcpListener) -> tokio::task::JoinHandle<()> {
+    let address = listener.local_addr();
+    if let Ok(address) = address {
+        println!("Live peer status available at http://{address}/status and /metrics");
+    }
     let app = Router::new()
         .route("/status", get(peer_status))
         .route("/metrics", get(peer_metrics));
-    Ok(tokio::spawn(async move {
+    tokio::spawn(async move {
         if let Err(error) = axum::serve(listener, app).await {
             tracing::error!(%error, "peer status listener stopped");
         }
-    }))
+    })
 }
 
 fn validate_mesh_relay_standby(
@@ -1422,7 +1427,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         tcp: resolve_relay_endpoint(relay_server.as_deref()).await?,
                         udp: resolve_relay_endpoint(udp_relay_server.as_deref()).await?,
                     };
-                    let _status_server = spawn_peer_status_server().await?;
+                    let _status_server = serve_peer_status(bind_peer_status_listener().await?);
                     let identity =
                         std::sync::Arc::new(mini_tunnel_agent::Identity::load_or_create()?);
                     let (local_ipv4, prefix_len) =
@@ -1523,7 +1528,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         tcp: resolve_relay_endpoint(relay_server.as_deref()).await?,
                         udp: resolve_relay_endpoint(udp_relay_server.as_deref()).await?,
                     };
-                    let _status_server = spawn_peer_status_server().await?;
+                    let _status_server = serve_peer_status(bind_peer_status_listener().await?);
                     let identity =
                         std::sync::Arc::new(mini_tunnel_agent::Identity::load_or_create()?);
                     let (local_ipv4, prefix_len) =
@@ -1681,7 +1686,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         udp: resolve_relay_endpoint(udp_relay_server.as_deref()).await?,
                     };
                     validate_mesh_relay_standby(relay_standby, relay_endpoints.tcp)?;
-                    let _status_server = spawn_peer_status_server().await?;
+                    let status_listener = bind_peer_status_listener().await?;
                     let identity = mini_tunnel_agent::Identity::load_or_create()?;
                     let (local_ipv4, prefix_len) =
                         resolve_tun_parameters(&network_id, &identity, local_ipv4, prefix_len)?;
@@ -2335,6 +2340,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         manage_route,
                         relay_standby,
                         mesh_updates_rx,
+                        status_listener,
                     )
                     .await;
                     refresh.abort();
@@ -5806,6 +5812,7 @@ async fn run_peer_mesh(
     manage_routes: bool,
     relay_standby: bool,
     mut updates: tokio::sync::mpsc::Receiver<mini_tunnel_agent::tunnel::MeshPeerUpdate>,
+    status_listener: tokio::net::TcpListener,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     use mini_tunnel_agent::routing::{
         RouteLease, RoutingPlatform, SystemRouteRunner, install_peer_ipv6_route, install_peer_route,
@@ -5912,6 +5919,7 @@ async fn run_peer_mesh(
         "Mesh established on TUN interface {interface} ({})",
         mesh_address_family_label(ipv6_enabled)
     );
+    let status_server = serve_peer_status(status_listener);
     let (pump_updates_tx, pump_updates_rx) = tokio::sync::mpsc::channel(64);
     let pump =
         mini_tunnel_agent::tunnel::pump_peer_mesh_dynamic(tun, reconnecting_peers, pump_updates_rx);
@@ -5998,6 +6006,7 @@ async fn run_peer_mesh(
             }
         }
     };
+    status_server.abort();
     let installed_routes = routes.into_values().chain(routes_v6.into_values());
     let failures = mini_tunnel_agent::routing::remove_routes(installed_routes, &runner).await;
     if !failures.is_empty() {

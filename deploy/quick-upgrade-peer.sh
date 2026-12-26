@@ -27,7 +27,7 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 download_args=()
 upgrade_args=()
 instance=
-health_timeout=30
+health_timeout=120
 source_count=0
 
 while (($#)); do

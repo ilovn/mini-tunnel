@@ -39,7 +39,7 @@ class UpgradeConfig:
     backup_dir: Path = Path("/usr/local/lib/mini-tunnel/backups")
     staging_dir: Path = Path("/usr/local/lib/mini-tunnel/upgrade-staging")
     lock_dir: Path = Path("/run/mini-tunnel")
-    health_timeout_seconds: float = 30.0
+    health_timeout_seconds: float = 120.0
     poll_interval_seconds: float = 1.0
     require_root_ownership: bool = True
 
@@ -484,7 +484,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path, help="prebuilt candidate already verified by deploy/download-peer.sh")
     parser.add_argument("--instance", required=True, help="existing systemd peer instance name")
-    parser.add_argument("--health-timeout", type=float, default=30.0, help="seconds to wait for loopback status (default: 30)")
+    parser.add_argument("--health-timeout", type=float, default=120.0, help="seconds to wait for loopback status (default: 120)")
     return parser.parse_args(argv)
 
 

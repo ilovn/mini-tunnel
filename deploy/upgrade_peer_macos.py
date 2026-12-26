@@ -38,7 +38,7 @@ class MacUpgradeConfig:
     plist_path: Path
     state_dir: Path
     backup_dir: Path = Path("/usr/local/libexec/mini-tunnel/backups")
-    health_timeout_seconds: float = 30.0
+    health_timeout_seconds: float = 120.0
     poll_interval_seconds: float = 1.0
     require_root_ownership: bool = True
 
