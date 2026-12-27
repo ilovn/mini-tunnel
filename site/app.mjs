@@ -2,7 +2,9 @@ import {
   generateNetworkCreateCommand,
   generateNetworkId,
   generatePrivateCidr,
+  generateServerScript,
   generateScript,
+  validateServerConfig,
   validateConfig,
   validateNetworkSetup,
 } from "./generator.mjs";
@@ -524,6 +526,7 @@ $("online-create-invite").addEventListener("click", async () => {
     const script = generateScript({ ...value, inviteToken: invite.invite_token });
     $("script-output").textContent = script;
     $("result").classList.remove("hidden");
+    $("result").dataset.type = "peer";
     $("result").dataset.action = "install";
     $("result").querySelector(".result-title b").textContent = "部署脚本已生成";
     $("result-platform-help").textContent = "此文件包含短时有效的一次性邀请。请私下交给目标设备并尽快运行。";
@@ -544,6 +547,7 @@ $("online-generate-upgrade").addEventListener("click", () => {
     const script = generateScript({ ...config(), installAction: "upgrade" });
     $("script-output").textContent = script;
     $("result").classList.remove("hidden");
+    $("result").dataset.type = "peer";
     $("result").dataset.action = "upgrade";
     $("result").querySelector(".result-title b").textContent = "macOS 覆盖升级脚本已生成";
     $("result-platform-help").textContent = "升级现有实例的预编译二进制；保留设备身份和 LaunchDaemon 配置。";
@@ -571,7 +575,68 @@ form.addEventListener("submit", (event) => {
   const script = generateScript(value);
   $("script-output").textContent = script;
   $("result").classList.remove("hidden");
+  $("result").dataset.type = "peer";
+  $("result").dataset.action = "install";
+  $("result").querySelector(".result-title b").textContent = "peer 部署脚本已生成";
   $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
+});
+const serverConfig = () => ({
+  role: $("server-role").value,
+  arch: $("server-arch").value,
+  versionMode: $("server-version-mode").value,
+  release: $("server-release").value.trim(),
+  coordinatorListen: $("server-coordinator-listen").value.trim(),
+  tlsCert: $("server-tls-cert").value.trim(),
+  tlsKey: $("server-tls-key").value.trim(),
+  setupOrigin: $("server-setup-origin").value.trim(),
+  relayListen: $("server-relay-listen").value.trim(),
+  udpRelayListen: $("server-udp-relay-listen").value.trim(),
+  githubMirrorPrefix: $("server-github-mirror").value.trim(),
+});
+const updateServerVisibility = () => {
+  const value = serverConfig();
+  const coordinator = ["coordinator", "both"].includes(value.role);
+  const relay = ["relay", "both"].includes(value.role);
+  $("server-coordinator-listen-field").classList.toggle("hidden", !coordinator);
+  $("server-setup-origin-field").classList.toggle("hidden", !coordinator);
+  $("server-tls-cert-field").classList.toggle("hidden", !coordinator);
+  $("server-tls-key-field").classList.toggle("hidden", !coordinator);
+  $("server-relay-listen-field").classList.toggle("hidden", !relay);
+  $("server-udp-relay-listen-field").classList.toggle("hidden", !relay);
+  $("server-release-field").classList.toggle("hidden", value.versionMode !== "release");
+  $("server-role-help").textContent = value.role === "both"
+    ? "同机部署会生成一个受保护的票据密钥供 Coordinator 与 Relay 共用。"
+    : value.role === "coordinator"
+      ? "目标机生成 0600 票据密钥文件；将来单独部署 Relay 时需安全传给 Relay 主机。"
+      : "目标机从安全提示接收 Coordinator 的票据密钥，不会把密钥写入生成脚本。";
+};
+$("server-form").addEventListener("input", updateServerVisibility);
+$("server-form").addEventListener("change", updateServerVisibility);
+$("server-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const value = serverConfig();
+  const errors = validateServerConfig(value);
+  $("server-form").querySelectorAll("[data-error]").forEach((node) => { node.textContent = ""; });
+  for (const [key, message] of Object.entries(errors)) {
+    const node = $("server-form").querySelector(`[data-error="${key}"]`);
+    if (node) node.textContent = message;
+  }
+  if (Object.keys(errors).length) {
+    $("server-form").querySelector(`[data-error="${Object.keys(errors)[0]}"]`)?.scrollIntoView({ block: "center" });
+    return;
+  }
+  try {
+    $("script-output").textContent = generateServerScript(value);
+    $("result").classList.remove("hidden");
+    $("result").dataset.type = "server";
+    $("result").dataset.action = "server-install";
+    $("result").querySelector(".result-title b").textContent = "服务端安装脚本已生成";
+    $("result-platform-help").textContent = "下载后在目标 Linux 主机运行；Relay-only 会隐藏提示输入票据密钥。";
+    $("result-prerequisites").textContent = "目标机需 Linux/systemd 247+、curl、Python 3、tar、gzip 和 root/sudo。脚本下载固定提交的部署辅助脚本及校验过的预构建二进制，不克隆仓库或编译；已存在的所选 service 会拒绝覆盖。";
+    $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (error) {
+    $("server-deploy-help").textContent = error.message;
+  }
 });
 $("copy-button").addEventListener("click", async () => {
   await navigator.clipboard.writeText($("script-output").textContent);
@@ -581,20 +646,24 @@ $("copy-button").addEventListener("click", async () => {
   }, 1800);
 });
 $("download-button").addEventListener("click", () => {
+  const isServer = $("result").dataset.type === "server";
   const blob = new Blob([$("script-output").textContent], {
-    type: $("platform").value === "windows" ? "text/plain;charset=utf-8" : "text/x-shellscript;charset=utf-8",
+    type: !isServer && $("platform").value === "windows" ? "text/plain;charset=utf-8" : "text/x-shellscript;charset=utf-8",
   });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
   anchor.href = url;
-  const extension = $("platform").value === "windows" ? "ps1" : "sh";
+  const extension = !isServer && $("platform").value === "windows" ? "ps1" : "sh";
   const actionPrefix = $("result").dataset.action === "upgrade" ? "upgrade-" : "";
-  anchor.download = `mini-tunnel-${actionPrefix}${$("platform").value}-${$("instance").value.trim()}.${extension}`;
+  anchor.download = isServer
+    ? "mini-tunnel-server-install.sh"
+    : `mini-tunnel-${actionPrefix}${$("platform").value}-${$("instance").value.trim()}.${extension}`;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 form.addEventListener("reset", renderErrors);
 updatePreview();
+updateServerVisibility();
 updateNetworkCommand();
 updateAdminStatusButton();
 saveDraft();

@@ -1,6 +1,6 @@
 # mini-tunnel
 
-A minimal, peer-to-peer virtual network tunnel. The design baseline is in [`docs/architecture.md`](docs/architecture.md). The [setup wizard](https://ilovn.github.io/mini-tunnel/) can create networks and invitations through an authorized Coordinator and generates peer installers for Linux systemd/PM2, macOS LaunchDaemon, and Windows SCM. For a full self-hosted deployment, start with the [self-hosting guide](docs/self-hosting.md); it covers the Coordinator, optional private Relay, enrollment, firewall boundaries, and platform runbooks.
+A minimal, peer-to-peer virtual network tunnel. The design baseline is in [`docs/architecture.md`](docs/architecture.md). The [setup wizard](https://ilovn.github.io/mini-tunnel/) generates Linux systemd Coordinator/Relay installers, can create networks and invitations through an authorized Coordinator, and generates peer installers for Linux systemd/PM2, macOS LaunchDaemon, and Windows SCM. For a full self-hosted deployment, start with the [self-hosting guide](docs/self-hosting.md); it covers the Coordinator, optional private Relay, enrollment, firewall boundaries, and platform runbooks.
 
 ## Current status
 

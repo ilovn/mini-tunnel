@@ -7,7 +7,9 @@ import {
   generateNetworkCreateCommand,
   generateNetworkId,
   generatePrivateCidr,
+  generateServerScript,
   generateScript,
+  validateServerConfig,
   validateConfig,
   validateNetworkSetup,
 } from "./generator.mjs";
@@ -59,6 +61,53 @@ assert.match(pm2Script, /'--service-manager'[\s\\]+\s+'pm2'/);
 assert.match(pm2Script, /command -v pm2/);
 assert.doesNotMatch(pm2Script, /command -v setcap/);
 assert.equal(spawnSync("bash", ["-n"], { input: pm2Script, encoding: "utf8" }).status, 0);
+
+const serverBase = {
+  role: "both",
+  arch: "auto",
+  versionMode: "latest",
+  release: "",
+  coordinatorListen: "127.0.0.1:8443",
+  tlsCert: "",
+  tlsKey: "",
+  setupOrigin: "https://ilovn.github.io",
+  relayListen: "127.0.0.1:42001",
+  udpRelayListen: "127.0.0.1:42003",
+  githubMirrorPrefix: "",
+};
+assert.deepEqual(validateServerConfig(serverBase), {});
+const serverScript = generateServerScript(serverBase);
+assert.match(serverScript, /install-server\.sh/);
+assert.match(serverScript, /download-peer\.sh" --release 'latest'/);
+assert.match(serverScript, /'--role'[\s\\]+\s+'both'/);
+assert.match(serverScript, /mini-tunnel-server\.XXXXXX/);
+assert.match(serverScript, /raw\.githubusercontent\.com\/ilovn\/mini-tunnel/);
+assert.doesNotMatch(serverScript, /git init|git fetch|git checkout/);
+assert.doesNotMatch(serverScript, /relay-ticket-key.{0,40}[A-Za-z0-9_-]{40,}/);
+assert.equal(spawnSync("bash", ["-n"], { input: serverScript, encoding: "utf8" }).status, 0);
+const relayOnlyServerScript = generateServerScript({ ...serverBase, role: "relay" });
+assert.match(relayOnlyServerScript, /'--role'[\s\\]+\s+'relay'/);
+assert.doesNotMatch(relayOnlyServerScript, /--coordinator-listen/);
+const serverMirrorScript = generateServerScript({
+  ...serverBase,
+  githubMirrorPrefix: "https://ghproxy.net/https://github.com/",
+  versionMode: "release",
+  release: "v1.2.3",
+});
+assert.match(serverMirrorScript, /\$\{github_mirror_prefix\}ilovn\/mini-tunnel\/raw/);
+assert.match(serverMirrorScript, /--release 'v1\.2\.3'/);
+assert.equal(spawnSync("bash", ["-n"], { input: serverMirrorScript, encoding: "utf8" }).status, 0);
+assert.deepEqual(
+  validateServerConfig({ ...serverBase, role: "coordinator", coordinatorListen: "0.0.0.0:8443" }).tlsCert,
+  "非 loopback Coordinator 监听必须配置 TLS 证书和私钥路径",
+);
+assert.deepEqual(
+  validateServerConfig({ ...serverBase, role: "coordinator", coordinatorListen: "0.0.0.0:8443", tlsCert: "/etc/tls/fullchain.pem", tlsKey: "/etc/tls/privkey.pem" }),
+  {},
+);
+assert.ok(validateServerConfig({ ...serverBase, relayListen: "0.0.0.0:70000" }).relayListen);
+assert.ok(validateServerConfig({ ...serverBase, relayListen: "relay.example.net:42001" }).relayListen);
+assert.ok(validateServerConfig({ ...serverBase, setupOrigin: "https://example.net/path" }).setupOrigin);
 assert.match(validateConfig({ ...base, serviceManager: "invalid" }).serviceManager, /Linux 服务管理/);
 assert.match(
   generateScript(base),
@@ -345,4 +394,7 @@ assert.match(siteHtml, /Windows · Service Control Manager/);
 assert.match(siteHtml, /Beta · 待新版发行/);
 assert.match(siteHtml, /id="windows-firewall-option"/);
 assert.match(siteHtml, /id="enableDirectUdpFirewallRule" type="checkbox" checked/);
+assert.match(siteHtml, /id="server-form"/);
+assert.match(siteHtml, /id="server-role"/);
+assert.match(appSource, /generateServerScript/);
 console.log("site generator tests passed");

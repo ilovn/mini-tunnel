@@ -19,7 +19,7 @@
         ><span>mini-tunnel</span></a
       >
       <nav aria-label="主导航">
-        <a href="#how">工作方式</a><a href="#platforms">平台支持</a
+        <a href="#server-builder">部署服务端</a><a href="#how">工作方式</a><a href="#platforms">平台支持</a
         ><a
           class="github-link"
           href="https://github.com/ilovn/mini-tunnel"
@@ -382,6 +382,98 @@
         </div>
       </section>
 
+      <section class="builder" id="server-builder">
+        <div class="builder-heading">
+          <div>
+            <div class="eyebrow">SELF-HOSTED SERVER</div>
+            <h2>部署 Coordinator / Relay</h2>
+            <p>Linux systemd 服务 · 下载预构建版本 · 目标机不编译</p>
+          </div>
+          <div class="step-badge"><strong>SERVER</strong><span>仅 Linux</span></div>
+        </div>
+        <form id="server-form" novalidate>
+          <div class="fields-two">
+            <label class="field">
+              <span>服务角色</span>
+              <select id="server-role">
+                <option value="both">同一台服务器部署 Coordinator + Relay</option>
+                <option value="coordinator">仅部署 Coordinator</option>
+                <option value="relay">仅部署 Relay</option>
+              </select>
+              <small id="server-role-help">同机部署会生成并共享受保护的 Relay 票据密钥。</small>
+              <span class="error" data-error="role"></span>
+            </label>
+            <label class="field">
+              <span>Linux 架构</span>
+              <select id="server-arch">
+                <option value="auto">自动检测目标机</option>
+                <option value="x86_64">x86_64</option>
+                <option value="aarch64">ARM64</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>发布版本</span>
+              <select id="server-version-mode">
+                <option value="latest">最新稳定版</option>
+                <option value="release">指定版本</option>
+              </select>
+            </label>
+            <label class="field hidden" id="server-release-field">
+              <span>版本标签</span>
+              <input id="server-release" placeholder="v0.4.0" />
+              <span class="error" data-error="release"></span>
+            </label>
+            <label class="field" id="server-coordinator-listen-field">
+              <span>Coordinator 监听地址</span>
+              <input id="server-coordinator-listen" value="127.0.0.1:8443" />
+              <small>填写目标机本地 IP 和端口。默认仅本机访问，可放在本机 HTTPS 反代后面。非 loopback 监听必须填写 TLS 文件。</small>
+              <span class="error" data-error="coordinatorListen"></span>
+            </label>
+            <label class="field" id="server-setup-origin-field">
+              <span>网页部署向导 Origin（可选）</span>
+              <input id="server-setup-origin" value="https://ilovn.github.io" />
+              <small>允许浏览器在线创建网络、邀请和查询；必须与网页 Origin 完全一致。</small>
+              <span class="error" data-error="setupOrigin"></span>
+            </label>
+            <label class="field" id="server-tls-cert-field">
+              <span>TLS 证书路径</span>
+              <input id="server-tls-cert" placeholder="/etc/letsencrypt/live/example/fullchain.pem" />
+              <small>目标机现有 PEM 文件；安装器复制到受保护的服务目录。</small>
+              <span class="error" data-error="tlsCert"></span>
+            </label>
+            <label class="field" id="server-tls-key-field">
+              <span>TLS 私钥路径</span>
+              <input id="server-tls-key" placeholder="/etc/letsencrypt/live/example/privkey.pem" />
+              <small>路径不会上传；生成脚本包含路径，不包含私钥内容。</small>
+              <span class="error" data-error="tlsKey"></span>
+            </label>
+            <label class="field" id="server-relay-listen-field">
+              <span>TCP Relay 监听地址</span>
+              <input id="server-relay-listen" value="127.0.0.1:42001" />
+              <small>填写目标机本地 IP 和端口。默认 loopback；私网部署请填私网接口 IP，仅在确实需要公网访问时才选公网绑定。</small>
+              <span class="error" data-error="relayListen"></span>
+            </label>
+            <label class="field" id="server-udp-relay-listen-field">
+              <span>UDP Relay 监听地址</span>
+              <input id="server-udp-relay-listen" value="127.0.0.1:42003" />
+              <small>填写本地 IP 和端口，需与 TCP Relay 使用同一可达范围；云防火墙规则由你单独配置。</small>
+              <span class="error" data-error="udpRelayListen"></span>
+            </label>
+            <label class="field full">
+              <span>GitHub 镜像前缀（可选）</span>
+              <input id="server-github-mirror" placeholder="https://ghproxy.net/https://github.com/" />
+              <small>下载固定提交的安装辅助脚本和经过校验的预构建 Release；GitHub API 仍需直连。</small>
+              <span class="error" data-error="githubMirrorPrefix"></span>
+            </label>
+          </div>
+          <p id="server-deploy-help" class="result-note">仅生成安装脚本。服务端需要 Linux/systemd 247+、curl、Python 3、tar、gzip 和 sudo。脚本只安装选定服务，不覆盖已有服务；Relay 默认不对公网开放。</p>
+          <div class="form-bottom">
+            <p><span class="lock-icon">▣</span> Coordinator 会在目标机生成密钥；单独部署 Relay 时会在目标机隐藏提示输入密钥。</p>
+            <button type="submit" class="primary-button">生成服务端脚本 <span>→</span></button>
+          </div>
+        </form>
+      </section>
+
       <section class="how" id="how">
         <div class="section-kicker">HOW IT WORKS</div>
         <h2>从配置到连通，三步完成</h2>
@@ -416,7 +508,7 @@
           <div class="section-kicker">PLATFORM SUPPORT</div>
           <h2>按真实可用的平台生成</h2>
           <p>
-            Linux 和 macOS 提供一键服务部署；Windows x64 / ARM64 服务安装器为 Beta，需使用包含 SCM 服务入口的新版本发行包。
+            Linux/macOS/Windows 可生成 peer 服务安装脚本；Coordinator 与 Relay 自助安装目前支持 Linux systemd。
           </p>
         </div>
         <div class="platform-list">
@@ -464,9 +556,7 @@
       <section class="notice">
         <span>i</span>
         <p>
-          <b>需要网络管理员提供：</b>Coordinator HTTPS 地址、网络
-          ID，以及一个尚未使用的一次性邀请。此向导只部署 peer，不会创建
-          Coordinator、网络或邀请，也不会修改云防火墙规则。
+          <b>自助部署：</b>上方可生成 Coordinator / Relay 的 Linux systemd 安装脚本；下方可生成各平台 peer 脚本。网络向导仅在 Coordinator 明确允许网站 Origin 时才可在线创建网络、邀请和查询状态。脚本不会替你修改云防火墙、申请 TLS 证书或在公网暴露 Relay。
         </p>
         <a
           id="platform-doc-link"

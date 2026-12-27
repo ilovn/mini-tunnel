@@ -2,6 +2,8 @@
 
 For the native macOS LaunchDaemon installer, see [`../macos/README.md`](../macos/README.md).
 
+For a first-time Linux Coordinator/Relay deployment, the setup site now generates a pinned server install script. It downloads the same verified prebuilt CLI release used by peer installation and installs only the selected role under isolated `mini-tunnel-server` units and directories. The Relay defaults to loopback; non-loopback Coordinator listeners require TLS. See the [self-hosting guide](../../docs/self-hosting.md) for the generated flow and private Relay setup.
+
 The Coordinator and opaque Relay templates run as unprivileged server services; the separate peer template grants only the TUN/route privileges required by a client mesh. All templates require systemd 247 or newer for the complete sandbox profile. They do not configure a firewall, TLS proxy, certificate renewal, or secret distribution. Review those choices for your host before enabling the units.
 
 ## Quick install for a Linux peer

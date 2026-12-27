@@ -2,7 +2,7 @@
 
 This guide describes a small deployment you can operate yourself. One Coordinator is enough for the first network; use its built-in JSON state store unless you need multiple Coordinator replicas. PostgreSQL is only needed for shared state across replicas. A Relay is optional: direct peer connections can work without one, while a Relay gives peers a fallback when their NATs or firewalls block direct paths.
 
-The public setup wizard configures networks and peer clients. It does not currently install the Coordinator or Relay. Those Linux services use the repository's systemd templates. No Rust build is needed on the target when you use a published release binary.
+The setup wizard now generates Linux/systemd install scripts for Coordinator, Relay, or both, and peer installers for client devices. It downloads a verified prebuilt release and does not compile Rust on the target. DNS, TLS certificate issuance, cloud firewall rules, and secure ticket-key transfer between separate hosts remain operator tasks.
 
 ## 1. Choose your network layout
 
@@ -15,15 +15,17 @@ A Relay bound to a private address is not reachable by peers that have no route 
 
 ## 2. Install the Coordinator and optional Relay
 
-Use the latest suitable published binary for your server architecture and the Linux service instructions in [`deploy/systemd/README.md`](../deploy/systemd/README.md). That runbook covers dedicated service users, systemd credentials, TLS, firewall ports, health checks, backup/restore, monitoring, and upgrades.
+Open the [setup wizard](https://ilovn.github.io/mini-tunnel/) and use **部署 Coordinator / Relay**. Choose one role or install both on one host. The generated script downloads a prebuilt release, installs independent service units and state under `mini-tunnel-server`, and refuses to replace an existing selected service. It does not change firewall rules or install TLS certificates from a certificate authority.
 
 For a small first deployment:
 
-1. Run one Coordinator with its JSON snapshot state on persistent storage. Back up that state file and keep it readable only by the service account.
-2. Expose the Coordinator through HTTPS, either directly with its TLS listener or through the documented local reverse proxy. Do not expose its state file, database, or metrics listener.
-3. If using a Relay, create one random 32-byte ticket key and deliver the same value to the Coordinator and Relay using systemd credentials or another secret manager. Never put the key in peer configs or source control.
-4. Bind Relay TCP and/or UDP listeners to the address you intend peers to use. For private deployment, bind them to a private interface and allow the listener ports only from the private underlay. Keep Relay health and metrics on loopback.
-5. Record the Coordinator HTTPS URL and, when enabled, the Relay address and ports. The TCP Relay default is `42001`; UDP Relay default is `42003`.
+1. Select **Coordinator + Relay** for one host, or install a Coordinator and Relay separately. The first install generates a protected 32-byte ticket key; both services on one host share it. A Relay-only install accepts that same key using a hidden terminal prompt, or reuses an already installed local key file.
+2. The Coordinator defaults to loopback at `127.0.0.1:8443`, suitable for a local HTTPS reverse proxy. If you bind it to a non-loopback address, provide existing certificate and private-key paths; the installer copies them into a service-readable protected directory. Certificate issuance and renewal are not automated.
+3. Relay TCP and UDP both default to loopback (`127.0.0.1:42001` and `127.0.0.1:42003`). Set each listener to the server's private interface address for a private Relay, or to a public interface only when public access is intended. Keep `127.0.0.1:42002` metrics local.
+4. Back up Coordinator JSON state under `/var/lib/mini-tunnel-server` and protect the ticket key at `/etc/mini-tunnel-server/relay-ticket-key`. For separate hosts, transfer the key over an authenticated private channel; never put it in a peer config or generated installer.
+5. Configure host/cloud firewalls separately and record the Coordinator HTTPS URL and enabled Relay address/ports.
+
+For manual service management, the generated unit names are `mini-tunnel-server-coordinator.service` and `mini-tunnel-server-relay.service`. Use `systemctl status` and `journalctl -u <unit>` for operation. The existing detailed service examples, backups, monitoring, and manual recovery steps remain in the [Linux systemd runbook](../deploy/systemd/README.md).
 
 The Relay verifies signed, short-lived tickets and peer proofs. Ticket authorization limits who can pair, but it does not make a public listener private: unauthenticated hosts can still reach and probe a listener exposed to the Internet. Firewall and bind-address rules define network reachability.
 
@@ -31,7 +33,7 @@ The Relay verifies signed, short-lived tickets and peer proofs. Ticket authoriza
 
 A private Relay has three requirements:
 
-1. **Private bind:** bind the TCP and UDP Relay sockets to the server's private interface address instead of `0.0.0.0`. The provided systemd unit defaults to `0.0.0.0`, so override its `ExecStart` explicitly. For example, if the Relay host's private address is `10.20.0.8`:
+1. **Private bind:** with the setup wizard, replace both default loopback listeners with the Relay host's private interface address. Do not use `0.0.0.0` if the service must not listen on public interfaces. For an existing standard `mini-tunnel-relay.service` installed from the legacy template, override its `ExecStart` explicitly. For example, if the Relay host's private address is `10.20.0.8`:
 
    ```sh
    sudo systemctl edit mini-tunnel-relay.service
@@ -53,7 +55,7 @@ Configure peer installers with that private Relay hostname/IP and the enabled po
 
 The current Relay has no per-network allowlist. It accepts valid tickets signed by a Coordinator holding its ticket key. Therefore, any network managed by that Coordinator can be in scope for that Relay; a peer cannot choose an arbitrary relay destination or bypass ticket checks. If networks need separate Relay trust boundaries, run separate Coordinators and Relays with different ticket keys and protect each service with its own firewall rules. A future per-network Relay policy would require an explicit server-side feature; do not rely on the Relay hostname alone as isolation.
 
-Manage the Relay as a service: `systemctl status mini-tunnel-relay.service`, `journalctl -u mini-tunnel-relay.service`, and the loopback `/healthz` and `/metrics` endpoints. Restart or upgrade only that service when changing its binary or ticket credentials. The service and secret setup is documented in the [systemd runbook](../deploy/systemd/README.md).
+Manage a wizard-installed Relay with `systemctl status mini-tunnel-server-relay.service` and `journalctl -u mini-tunnel-server-relay.service`; its loopback health/metrics listener is `127.0.0.1:42002`. Restart or upgrade only that service when changing its binary or ticket credentials. The existing service and secret setup is documented in the [systemd runbook](../deploy/systemd/README.md).
 
 ## 4. Create a network and invite devices
 
@@ -82,4 +84,4 @@ Use a unique instance name and one fresh invite per device. After installation, 
 
 ## What is not automated yet
 
-The project provides a browser flow for network/invite administration and generated peer setup scripts. Coordinator and Relay first-time provisioning, DNS/TLS setup, firewall policy, and secret delivery still use the Linux service runbook and your infrastructure tools. A unified server installer or server-side deployment wizard is not currently provided. Contributions that make these steps reproducible without requiring target-side compilation are welcome.
+The browser flow now generates Linux/systemd Coordinator and Relay installers as well as cross-platform peer scripts. It does not issue DNS records or TLS certificates, alter cloud/host firewalls, or copy a ticket key between separate hosts. The server script downloads only the pinned helper files and verified prebuilt binary; it does not clone the repository or compile the project.

@@ -9,6 +9,17 @@ const validEndpoint = (value) =>
   Number(value.slice(value.lastIndexOf(":") + 1)) > 0 &&
   Number(value.slice(value.lastIndexOf(":") + 1)) <= 65535;
 const platformIsLinux = (platform) => platform === "ubuntu" || platform === "systemd";
+const serverEndpoint = (value) => {
+  if (!/^(?:[0-9]{1,3}(?:\.[0-9]{1,3}){3}|\[[0-9a-fA-F:]+\]):[0-9]{1,5}$/.test(value))
+    return false;
+  const port = Number(value.slice(value.lastIndexOf(":") + 1));
+  if (port < 1 || port > 65535) return false;
+  const host = value.slice(0, value.lastIndexOf(":"));
+  if (host.startsWith("[")) {
+    try { return new URL(`http://${value}`).hostname === host; } catch { return false; }
+  }
+  return host.split(".").every((part) => Number(part) <= 255);
+};
 
 export function generateNetworkId(randomSource = globalThis.crypto) {
   if (typeof randomSource?.randomUUID === "function")
@@ -193,6 +204,105 @@ export function validateConfig(config) {
       errors.coordinatorCa = "请输入目标机器上的有效绝对 CA 文件路径";
   }
   return errors;
+}
+
+export function validateServerConfig(config) {
+  const errors = {};
+  if (!["coordinator", "relay", "both"].includes(config.role))
+    errors.role = "请选择 Coordinator、Relay 或同机部署两者";
+  if (!["auto", "x86_64", "aarch64"].includes(config.arch))
+    errors.arch = "请选择支持的 Linux 架构";
+  if (!["latest", "release"].includes(config.versionMode))
+    errors.versionMode = "请选择发行版本";
+  if (
+    config.versionMode === "release" &&
+    !/^v[0-9][A-Za-z0-9.+-]*$/.test(config.release || "")
+  ) errors.release = "版本格式示例：v1.2.3";
+  if (["coordinator", "both"].includes(config.role)) {
+    if (!serverEndpoint(config.coordinatorListen || ""))
+      errors.coordinatorListen = "请输入有效的 Coordinator 监听地址和端口";
+    const host = (config.coordinatorListen || "").slice(0, (config.coordinatorListen || "").lastIndexOf(":"));
+    const loopback = host === "localhost" || host === "127.0.0.1" || host.startsWith("127.") || host === "[::1]";
+    if (!loopback && (!config.tlsCert || !config.tlsKey))
+      errors.tlsCert = "非 loopback Coordinator 监听必须配置 TLS 证书和私钥路径";
+    if (Boolean(config.tlsCert) !== Boolean(config.tlsKey))
+      errors.tlsKey = "TLS 证书与私钥路径必须同时填写";
+    for (const key of ["tlsCert", "tlsKey"]) {
+      if (config[key] && (!config[key].startsWith("/") || !/^[a-zA-Z0-9_./-]+$/.test(config[key])))
+        errors[key] = "请输入目标 Linux 服务器上的绝对文件路径";
+    }
+    if (config.setupOrigin && !/^https:\/\/[A-Za-z0-9.-]+(?::[0-9]{1,5})?$/.test(config.setupOrigin))
+      errors.setupOrigin = "请输入无路径、无结尾斜线的 HTTPS 网站 origin";
+  }
+  if (["relay", "both"].includes(config.role)) {
+    if (!serverEndpoint(config.relayListen || ""))
+      errors.relayListen = "请输入有效 TCP Relay 监听地址和端口";
+    if (!serverEndpoint(config.udpRelayListen || ""))
+      errors.udpRelayListen = "请输入有效 UDP Relay 监听地址和端口";
+  }
+  if (config.githubMirrorPrefix) {
+    let mirror;
+    try { mirror = new URL(config.githubMirrorPrefix); } catch { errors.githubMirrorPrefix = "请输入 HTTPS GitHub 镜像前缀"; }
+    if (mirror && (mirror.protocol !== "https:" || mirror.username || mirror.password || mirror.search || mirror.hash || mirror.href !== config.githubMirrorPrefix || !config.githubMirrorPrefix.endsWith("/https://github.com/")))
+      errors.githubMirrorPrefix = "镜像前缀需以 /https://github.com/ 结尾，且不能包含账号、参数或片段";
+  }
+  return errors;
+}
+
+export function generateServerScript(config) {
+  const errors = validateServerConfig(config);
+  if (Object.keys(errors).length) throw new Error("请先修正服务端部署参数");
+  const release = config.versionMode === "release" ? config.release : "latest";
+  const args = ["--binary", '"$tmp_dir/download/mini-tunnel"', "--role", config.role];
+  if (["coordinator", "both"].includes(config.role)) {
+    args.push("--coordinator-listen", config.coordinatorListen || "127.0.0.1:8443");
+    if (config.tlsCert) args.push("--tls-cert", config.tlsCert, "--tls-key", config.tlsKey);
+    if (config.setupOrigin) args.push("--setup-origin", config.setupOrigin);
+  }
+  if (["relay", "both"].includes(config.role))
+    args.push("--relay-listen", config.relayListen, "--udp-relay-listen", config.udpRelayListen);
+  const installerArgs = args.map((arg) => arg === '"$tmp_dir/download/mini-tunnel"' ? arg : sh(arg)).join(" \\\n  ");
+  const mirror = config.githubMirrorPrefix || "";
+  return `#!/usr/bin/env bash
+if [ -z "\${BASH_VERSION:-}" ]; then
+  if command -v bash >/dev/null 2>&1; then exec bash "$0" "$@"; fi
+  printf 'This installer requires Bash. Run it with: bash %s\\n' "$0" >&2
+  exit 1
+fi
+set -Eeuo pipefail
+
+# Generated mini-tunnel Linux server installer. Downloads a prebuilt release; it never compiles Rust.
+for command in curl python3 tar gzip; do
+  command -v "$command" >/dev/null 2>&1 || { printf 'Missing prerequisite: %s\\n' "$command" >&2; exit 1; }
+done
+[[ "$(uname -s)" == Linux ]] || { echo 'Coordinator and Relay services require Linux.' >&2; exit 1; }
+command -v systemctl >/dev/null 2>&1 || { echo 'systemd is required.' >&2; exit 1; }
+command -v sudo >/dev/null 2>&1 || [[ \${EUID:-$(id -u)} -eq 0 ]] || { echo 'sudo is required.' >&2; exit 1; }
+umask 077
+tmp_dir=$(mktemp -d "\${TMPDIR:-/tmp}/mini-tunnel-server.XXXXXX")
+trap 'rm -rf -- "$tmp_dir"' EXIT
+deploy_dir="$tmp_dir/deploy"
+mkdir -m 0700 "$deploy_dir"
+github_mirror_prefix=${sh(mirror)}
+deployment_commit=${sh(deploymentCommit)}
+if [[ -n "$github_mirror_prefix" ]]; then
+  raw_base="\${github_mirror_prefix}ilovn/mini-tunnel/raw/\${deployment_commit}/deploy"
+  export MINI_TUNNEL_GITHUB_MIRROR_PREFIX="$github_mirror_prefix"
+else
+  raw_base="https://raw.githubusercontent.com/ilovn/mini-tunnel/\${deployment_commit}/deploy"
+fi
+for helper in download-peer.sh release_artifact.py curl_with_github_token.py release_source.py verify-peer-attestation-optional.sh verify-peer-attestation.sh sigstore_bundle.py install-server.sh; do
+  curl --silent --show-error --fail --location --retry 3 --connect-timeout 15 --max-time 60 \\
+    --output "$deploy_dir/$helper" "$raw_base/$helper"
+done
+chmod 0700 "$deploy_dir/download-peer.sh" "$deploy_dir/verify-peer-attestation-optional.sh" "$deploy_dir/verify-peer-attestation.sh" "$deploy_dir/install-server.sh"
+"$deploy_dir/download-peer.sh" --release ${sh(release)} --arch ${sh(config.arch)} --platform linux --output-dir "$tmp_dir/download"
+if [[ \${EUID:-$(id -u)} -eq 0 ]]; then
+  "$deploy_dir/install-server.sh" ${installerArgs}
+else
+  sudo "$deploy_dir/install-server.sh" ${installerArgs}
+fi
+`;
 }
 
 const sh = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
