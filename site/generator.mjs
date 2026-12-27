@@ -8,6 +8,7 @@ const validEndpoint = (value) =>
   ENDPOINT.test(value) &&
   Number(value.slice(value.lastIndexOf(":") + 1)) > 0 &&
   Number(value.slice(value.lastIndexOf(":") + 1)) <= 65535;
+const platformIsLinux = (platform) => platform === "ubuntu" || platform === "systemd";
 
 export function generateNetworkId(randomSource = globalThis.crypto) {
   if (typeof randomSource?.randomUUID === "function")
@@ -137,6 +138,10 @@ export function validateConfig(config) {
     errors.enableDirectUdpFirewallRule = "Windows UDP 防火墙规则选项无效";
   if (!["ubuntu", "systemd", "macos", "windows"].includes(config.platform))
     errors.platform = "请选择支持的目标平台";
+  if (config.platform === "ubuntu" || config.platform === "systemd") {
+    if (!["systemd", "pm2"].includes(config.serviceManager || "systemd"))
+      errors.serviceManager = "请选择 Linux 服务管理方式";
+  }
   if (!["auto", "x86_64", "aarch64"].includes(config.arch))
     errors.arch = "请选择支持的架构";
   const statusListen = config.statusListen || "127.0.0.1:42003";
@@ -236,17 +241,22 @@ export function generateScript(config) {
   if (config.udpRelayServer)
     args.push("--udp-relay-server", config.udpRelayServer);
   if (config.coordinatorCa) args.push("--coordinator-ca", config.coordinatorCa);
+  if (platformIsLinux(config.platform) && (config.serviceManager || "systemd") === "pm2")
+    args.push("--service-manager", "pm2");
   const shellArgs = args
     .map((arg) => (arg === '"$invite_file"' ? '"$invite_file"' : sh(arg)))
     .join(" \\\n  ");
   const mirrorPrefix = config.githubMirrorPrefix || "";
   const platform = config.platform === "macos" ? "macos" : "linux";
-  const platformLabel = platform === "macos" ? "macOS LaunchDaemon" : "Linux systemd";
+  const serviceManager = config.serviceManager || "systemd";
+  const platformLabel = platform === "macos" ? "macOS LaunchDaemon" : `Linux ${serviceManager}`;
   const platformPrerequisite = platform === "macos"
     ? `[[ "$(uname -s)" == Darwin ]] || { echo 'This installer requires macOS.' >&2; exit 1; }
 command -v launchctl >/dev/null 2>&1 || { echo 'launchctl is required.' >&2; exit 1; }`
     : `[[ "$(uname -s)" == Linux ]] || { echo 'This installer requires Linux.' >&2; exit 1; }
-command -v systemctl >/dev/null 2>&1 || { echo 'This installer requires systemd.' >&2; exit 1; }
+${serviceManager === "pm2" ? `command -v pm2 >/dev/null 2>&1 || { echo 'PM2 must already be installed for the deployment user.' >&2; exit 1; }
+command -v setcap >/dev/null 2>&1 || { echo 'setcap is required (install libcap tools).' >&2; exit 1; }
+command -v getcap >/dev/null 2>&1 || { echo 'getcap is required (install libcap tools).' >&2; exit 1; }` : `command -v systemctl >/dev/null 2>&1 || { echo 'This installer requires systemd.' >&2; exit 1; }`}
 [[ -c /dev/net/tun ]] || { echo '/dev/net/tun is unavailable; enable TUN on this host.' >&2; exit 1; }`;
   const inviteInput = config.inviteToken
     ? `invite_token=${sh(config.inviteToken)}\n[[ -n "$invite_token" ]] || { echo 'Invite token cannot be empty.' >&2; exit 1; }`

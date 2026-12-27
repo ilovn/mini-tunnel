@@ -20,6 +20,7 @@ const $ = (id) => document.getElementById(id);
 const form = $("config-form");
 const ids = [
   "platform",
+  "serviceManager",
   "coordinatorUrl",
   "networkId",
   "instance",
@@ -53,11 +54,19 @@ const updatePreview = () => {
   const value = config();
   const isMacOS = value.platform === "macos";
   const isWindows = value.platform === "windows";
+  const isLinux = value.platform === "ubuntu" || value.platform === "systemd";
+  const usesPm2 = isLinux && value.serviceManager === "pm2";
+  $("service-manager-field").classList.toggle("hidden", !isLinux);
+  $("service-manager-help").textContent = usesPm2
+    ? "使用当前部署用户已有的 PM2 daemon；需提前配置开机恢复。mini-tunnel 二进制会设置 CAP_NET_ADMIN 文件能力。"
+    : "systemd 负责开机启动和进程重启";
   $("platform-help").textContent = isMacOS
     ? "需要 macOS、管理员权限和 TUN 支持"
     : isWindows
       ? "需要 Windows 10+、管理员 PowerShell 和 Wintun；默认配置应用级 UDP 入站规则"
-      : "需要 systemd 247+ 和 TUN 设备";
+      : usesPm2
+        ? "需要 Linux、已安装并配置开机启动的 PM2、setcap/getcap 和 TUN 设备"
+        : "需要 systemd 247+ 和 TUN 设备";
   $("windows-firewall-option").classList.toggle("hidden", !isWindows);
   $("online-generate-upgrade").classList.toggle("hidden", !isMacOS);
   $("coordinatorCa").placeholder = isWindows
@@ -70,7 +79,9 @@ const updatePreview = () => {
     ? "签名验证 · 安全安装 · LaunchDaemon 托管"
     : isWindows
       ? "来源验签 · Wintun 校验 · Windows SCM Beta"
-      : "签名验证 · 安全安装 · systemd 托管";
+      : usesPm2
+        ? "签名验证 · PM2 托管 · TUN 文件能力"
+        : "签名验证 · 安全安装 · systemd 托管";
   $("result-platform-help").textContent = isMacOS
     ? "下载到目标 macOS 设备后，以管理员权限运行。"
     : isWindows
@@ -80,7 +91,9 @@ const updatePreview = () => {
     ? "运行前请检查脚本。目标 Mac 需安装 git、支持 attestation verify 的 GitHub CLI（gh）、curl、Python 3、tar 和 gzip，并需管理员权限。"
     : isWindows
       ? "需要管理员 PowerShell 5.1+、支持 attestation verify 的 GitHub CLI（gh），并能访问 GitHub API 与 Wintun 官方下载站。默认添加仅适用于 mini-tunnel.exe 的 UDP 入站规则；可取消上方选项或运行脚本时加 -DisableDirectUdpFirewallRule。"
-      : "运行前请检查脚本。目标 Linux 需安装 git、支持 attestation verify 的 GitHub CLI（gh）、curl、Python 3、tar 和 gzip，并启用 systemd 与 TUN。";
+      : usesPm2
+        ? "运行前请检查脚本。目标 Linux 需安装 git、支持 attestation verify 的 GitHub CLI（gh）、curl、Python 3、tar、gzip、PM2、libcap 工具和 TUN；PM2 必须由部署用户安装并已配置开机恢复。"
+        : "运行前请检查脚本。目标 Linux 需安装 git、支持 attestation verify 的 GitHub CLI（gh）、curl、Python 3、tar 和 gzip，并启用 systemd 与 TUN。";
   const documentation = $("platform-doc-link");
   documentation.href = isMacOS
     ? "https://github.com/ilovn/mini-tunnel/blob/main/deploy/macos/README.md"

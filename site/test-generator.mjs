@@ -51,6 +51,14 @@ assert.match(oneClickScript, /invite_token='short-lived-secret'/);
 assert.doesNotMatch(oneClickScript, /Paste one-use invite token/);
 assert.match(generateScript(base), /gh attestation verify --help/);
 assert.match(generateScript(base), /'--platform' 'linux'/);
+assert.doesNotMatch(generateScript(base), /'--service-manager' 'pm2'/, "systemd remains the default");
+const pm2Script = generateScript({ ...base, serviceManager: "pm2" });
+assert.match(pm2Script, /Linux pm2 peer installer/);
+assert.match(pm2Script, /'--service-manager'[\s\\]+\s+'pm2'/);
+assert.match(pm2Script, /command -v pm2/);
+assert.match(pm2Script, /command -v setcap/);
+assert.equal(spawnSync("bash", ["-n"], { input: pm2Script, encoding: "utf8" }).status, 0);
+assert.match(validateConfig({ ...base, serviceManager: "invalid" }).serviceManager, /Linux 服务管理/);
 assert.match(
   generateScript(base),
   /^#!\/usr\/bin\/env bash\nif \[ -z "\$\{BASH_VERSION:-\}" \]; then/m,

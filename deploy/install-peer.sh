@@ -117,8 +117,10 @@ exec 9<>"$lock_path"
 flock -n 9 || die "another upgrade or install is running on this host"
 
 config_path="/etc/mini-tunnel/peer-${instance}.env"
+pm2_config_path="/etc/mini-tunnel/peer-pm2-${instance}.env"
 service_name="mini-tunnel-peer@${instance}.service"
 [[ ! -e "$config_path" ]] || die "$config_path already exists; refusing to overwrite an enrolled peer configuration"
+[[ ! -e "$pm2_config_path" ]] || die "PM2 peer instance '$instance' already exists; choose another instance name"
 [[ -x "$binary" ]] || die "binary is not executable"
 
 shopt -s nullglob

@@ -36,6 +36,30 @@ deploy/quick-install-peer.sh \
 
 The CI artifact mode requires `GITHUB_TOKEN` with Actions artifact read access; the token is only read from the process environment. Published release downloads do not require a token. For reproducibility, pass a fixed `--release vX.Y.Z`. The standalone `download-peer.sh` and `install-peer.sh` remain available when you want to inspect or verify the downloaded artifact before installing it.
 
+### Use an existing PM2 daemon instead
+
+For Linux hosts where PM2 already manages processes, use the same verified download wrapper with `--service-manager pm2` after `--`:
+
+```sh
+deploy/quick-install-peer.sh --release latest --arch auto -- \
+  --service-manager pm2 \
+  --network-id 00000000-0000-0000-0000-000000000000 \
+  --coordinator-url https://coordinator.example:8443 \
+  --invite-token-file ./invite.token --instance office
+```
+
+The wrapper selects `install-peer-pm2.sh`. PM2 must be installed for the user who runs the command (normally the user invoking `sudo`) and that user's PM2 daemon must already be configured to restore its process list on boot. This installer does not configure a systemd startup unit for PM2. It creates only the named `mini-tunnel-peer-<instance>` process and calls `pm2 save`, which updates that user's PM2 process dump. The deployment user needs access to `/dev/net/tun`; `setcap` and `getcap` are required. The per-instance binary receives `CAP_NET_ADMIN` to create TUN and manage overlay routes. Treat that binary as a network-privileged executable.
+
+The PM2 peer has its own state and identity at `/var/lib/mini-tunnel-pm2/<instance>`, configuration at `/etc/mini-tunnel/peer-pm2-<instance>.env`, and executable at `/opt/mini-tunnel/pm2/<instance>/mini-tunnel`. Existing systemd instances or PM2 names are never overwritten. Check status and logs with:
+
+```sh
+sudo -u ubuntu /opt/mini-tunnel/pm2/office/mini-tunnel peer status --url http://127.0.0.1:42003
+sudo -u ubuntu pm2 logs mini-tunnel-peer-office
+sudo -u ubuntu pm2 restart mini-tunnel-peer-office
+```
+
+Uninstall the single process and its installed program/configuration with `sudo /usr/local/lib/mini-tunnel/uninstall-peer-pm2.sh --instance office`. Identity and joined-network state are preserved by default. Add `--remove-state` only when you also want to delete that instance's local identity and membership. PM2's saved list is updated after removal.
+
 ## Upgrade an installed peer
 
 Linux peer instances share the installed binary and systemd template. Adding an instance requires the same binary and template, and the single-instance upgrade command refuses to replace the shared binary when multiple instances are configured.

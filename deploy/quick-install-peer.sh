@@ -19,6 +19,7 @@ Download options (choose at most one source):
 Peer install options are forwarded to deploy/install-peer.sh, for example:
   --network-id <uuid> --coordinator-url <url> --invite-token-file <0600-file>
   --instance <name> [--stun-server host:port] [--relay-server host:port]
+  Linux can pass --service-manager systemd|pm2 (systemd is the default).
 
 The script downloads a prebuilt artifact only. It does not compile binaries,
 create networks, or issue invites. CI artifact mode requires GITHUB_TOKEN in the
@@ -35,6 +36,9 @@ script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 download_args=()
 install_args=()
 platform=linux
+service_manager=systemd
+pm2_bin=${PM2_BIN:-$(command -v pm2 || true)}
+pm2_path=${PATH:-/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin}
 after_separator=false
 
 while (($#)); do
@@ -93,7 +97,24 @@ done
 if [[ "$platform" == macos ]]; then
   install_script="$script_dir/install-peer-macos.sh"
 else
-  install_script="$script_dir/install-peer.sh"
+  for ((index=0; index<${#install_args[@]}; index++)); do
+    if [[ "${install_args[index]}" == --service-manager ]]; then
+      (( index + 1 < ${#install_args[@]} )) || die "--service-manager needs a value"
+      service_manager=${install_args[index+1]}
+      unset 'install_args[index]' 'install_args[index+1]'
+      install_args=("${install_args[@]}")
+      break
+    fi
+  done
+  case "$service_manager" in
+    systemd) install_script="$script_dir/install-peer.sh" ;;
+    pm2)
+      install_script="$script_dir/install-peer-pm2.sh"
+      [[ -n "$pm2_bin" ]] || die "PM2 must be installed for the deployment user before using --service-manager pm2"
+      install_args+=(--pm2-bin "$pm2_bin" --pm2-path "$pm2_path")
+      ;;
+    *) die "service manager must be systemd or pm2" ;;
+  esac
 fi
 
 if [[ "$validate_only" == true || ${EUID:-$(id -u)} -eq 0 ]]; then

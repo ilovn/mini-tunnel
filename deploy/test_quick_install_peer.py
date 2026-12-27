@@ -57,6 +57,15 @@ pathlib.Path(os.environ["INSTALL_LOG"]).write_text(json.dumps(args))
             "pathlib.Path(os.environ['INSTALL_LOG']).write_text(json.dumps(args))\n",
             encoding="utf-8",
         )
+        (self.fake_deploy / "install-peer-pm2.sh").write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, pathlib, sys\n"
+            "args = sys.argv[1:]\n"
+            "binary = pathlib.Path(args[args.index('--binary') + 1])\n"
+            "assert binary.is_file() and os.access(binary, os.X_OK)\n"
+            "pathlib.Path(os.environ['INSTALL_LOG']).write_text(json.dumps(args))\n",
+            encoding="utf-8",
+        )
         for path in self.fake_deploy.iterdir():
             path.chmod(0o755)
         self.fake_bin = self.root / "bin"
@@ -70,6 +79,9 @@ pathlib.Path(os.environ["INSTALL_LOG"]).write_text(json.dumps(args))
             encoding="utf-8",
         )
         sudo.chmod(0o755)
+        pm2 = self.fake_bin / "pm2"
+        pm2.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        pm2.chmod(0o755)
 
     def tearDown(self) -> None:
         self.temp.cleanup()
@@ -185,6 +197,21 @@ pathlib.Path(os.environ["INSTALL_LOG"]).write_text(json.dumps(args))
         install_args = json.loads(self.install_log.read_text(encoding="utf-8"))
         self.assertEqual(install_args[0], "--binary")
         self.assertTrue(self.sudo_log.exists(), "macOS service install is elevated")
+
+    def test_pm2_manager_selects_separate_installer_and_keeps_binary_controlled_by_downloader(self) -> None:
+        result = self.run_script(
+            "--release", "v1.2.3", "--", "--service-manager", "pm2",
+            "--network-id", "00000000-0000-0000-0000-000000000000",
+            "--coordinator-url", "https://coordinator.example",
+            "--invite-token-file", "/tmp/invite.token", "--instance", "office",
+            PATH=f"{self.fake_bin}{os.pathsep}{os.environ['PATH']}",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("install-peer-pm2.sh", json.loads(self.sudo_log.read_text(encoding="utf-8"))[0])
+        install_args = json.loads(self.install_log.read_text(encoding="utf-8"))
+        self.assertNotIn("--service-manager", install_args)
+        self.assertIn("--pm2-path", install_args)
+        self.assertEqual(install_args[install_args.index("--pm2-bin") + 1], str(self.fake_bin / "pm2"))
 
 
 if __name__ == "__main__":

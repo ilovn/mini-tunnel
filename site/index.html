@@ -236,11 +236,19 @@
               <label class="field"
                 ><span>目标系统</span
                 ><select id="platform">
-                  <option value="ubuntu">Ubuntu / Debian · systemd</option>
-                  <option value="systemd">其他 systemd Linux</option>
+                  <option value="ubuntu">Ubuntu / Debian · Linux</option>
+                  <option value="systemd">其他 Linux</option>
                   <option value="macos">macOS · LaunchDaemon</option>
                   <option value="windows">Windows · Service Control Manager</option></select
                 ><small id="platform-help">需要 systemd 247+ 和 TUN 设备</small></label
+              >
+              <label class="field hidden" id="service-manager-field"
+                ><span>Linux 服务管理</span
+                ><select id="serviceManager">
+                  <option value="systemd">systemd</option>
+                  <option value="pm2">PM2（已安装并配置开机启动）</option>
+                </select>
+                <small id="service-manager-help">systemd 负责开机启动和进程重启</small></label
               >
               <label class="field full hidden" id="windows-firewall-option">
                 <span>Windows UDP 直连</span>
@@ -398,8 +406,7 @@
             <span>03</span>
             <h3>在目标机运行</h3>
             <p>
-              脚本下载已签名的预构建版本并核对来源，随后加入网络、创建 systemd
-              服务或 macOS LaunchDaemon。
+              脚本下载已签名的预构建版本并核对来源，随后加入网络并由所选服务管理器启动。
             </p>
           </article>
         </div>
@@ -424,8 +431,8 @@
           <div class="platform-row">
             <span class="platform-icon linux">L</span>
             <div>
-              <b>其他 systemd Linux</b
-              ><small>需要兼容 systemd 247+、TUN 和 glibc</small>
+              <b>Linux</b
+              ><small>支持 systemd 或既有 PM2 daemon，需要 TUN 和 glibc</small>
             </div>
             <span class="status-pill ready">可生成脚本</span>
           </div>
