@@ -254,9 +254,7 @@ export function generateScript(config) {
     ? `[[ "$(uname -s)" == Darwin ]] || { echo 'This installer requires macOS.' >&2; exit 1; }
 command -v launchctl >/dev/null 2>&1 || { echo 'launchctl is required.' >&2; exit 1; }`
     : `[[ "$(uname -s)" == Linux ]] || { echo 'This installer requires Linux.' >&2; exit 1; }
-${serviceManager === "pm2" ? `command -v pm2 >/dev/null 2>&1 || { echo 'PM2 must already be installed for the deployment user.' >&2; exit 1; }
-command -v setcap >/dev/null 2>&1 || { echo 'setcap is required (install libcap tools).' >&2; exit 1; }
-command -v getcap >/dev/null 2>&1 || { echo 'getcap is required (install libcap tools).' >&2; exit 1; }` : `command -v systemctl >/dev/null 2>&1 || { echo 'This installer requires systemd.' >&2; exit 1; }`}
+${serviceManager === "pm2" ? `command -v pm2 >/dev/null 2>&1 || { echo 'PM2 must already be installed for the deployment user.' >&2; exit 1; }` : `command -v systemctl >/dev/null 2>&1 || { echo 'This installer requires systemd.' >&2; exit 1; }`}
 [[ -c /dev/net/tun ]] || { echo '/dev/net/tun is unavailable; enable TUN on this host.' >&2; exit 1; }`;
   const inviteInput = config.inviteToken
     ? `invite_token=${sh(config.inviteToken)}\n[[ -n "$invite_token" ]] || { echo 'Invite token cannot be empty.' >&2; exit 1; }`

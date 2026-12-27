@@ -86,7 +86,6 @@ if [[ -n "$coordinator_ca" ]]; then
   [[ -f "$coordinator_ca" && ! -L "$coordinator_ca" ]] || die "Coordinator CA must be a regular file, not a symlink"
 fi
 [[ "$pm2_user" =~ ^[a-z_][a-z0-9_-]*[$]?$ ]] || die "invalid PM2 user"
-[[ "$pm2_user" != root ]] || die "PM2 peer must run as a non-root user"
 passwd_entry=$(getent passwd "$pm2_user") || die "PM2 user does not exist: $pm2_user"
 IFS=: read -r _ _ _ _ _ pm2_home _ <<<"$passwd_entry"
 [[ -n "$pm2_home" && -d "$pm2_home" ]] || die "PM2 user must have an existing home directory"
@@ -118,9 +117,14 @@ fi
 
 [[ ${EUID:-$(id -u)} -eq 0 ]] || die "run as root (for example, sudo deploy/install-peer-pm2.sh ...)"
 [[ -c /dev/net/tun ]] || die "/dev/net/tun is unavailable"
-for command in runuser setcap getcap flock; do
-  command -v "$command" >/dev/null || die "$command is required (install libcap tools for setcap/getcap)"
+for command in runuser flock; do
+  command -v "$command" >/dev/null || die "$command is required"
 done
+if [[ "$pm2_user" != root ]]; then
+  for command in setcap getcap; do
+    command -v "$command" >/dev/null || die "$command is required for non-root PM2 users (install libcap tools)"
+  done
+fi
 command -v curl >/dev/null || die "curl is required for the local peer status check"
 runuser -u "$pm2_user" -- env -i HOME="$pm2_home" USER="$pm2_user" LOGNAME="$pm2_user" PATH="$pm2_path" PM2_HOME="$pm2_home/.pm2" "$pm2_bin" --version >/dev/null || die "PM2 CLI cannot run as user $pm2_user"
 
@@ -149,8 +153,10 @@ install -d -o "$pm2_user" -g "$pm2_group" -m 0700 "$state_dir"
 install -d -o root -g root -m 0755 "$binary_dir"
 install -d -o root -g root -m 0755 "$(dirname "$runner_path")"
 install -o root -g root -m 0755 -- "$binary" "$binary_path"
-setcap cap_net_admin+ep "$binary_path" || die "filesystem rejected CAP_NET_ADMIN; install on a filesystem that supports file capabilities"
-getcap "$binary_path" | grep -Fq 'cap_net_admin=ep' || die "could not verify the CAP_NET_ADMIN file capability"
+if [[ "$pm2_user" != root ]]; then
+  setcap cap_net_admin+ep "$binary_path" || die "filesystem rejected CAP_NET_ADMIN; install on a filesystem that supports file capabilities"
+  getcap "$binary_path" | grep -Fq 'cap_net_admin=ep' || die "could not verify the CAP_NET_ADMIN file capability"
+fi
 
 ca_runtime_path=
 if [[ -n "$coordinator_ca" ]]; then

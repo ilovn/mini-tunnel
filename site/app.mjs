@@ -58,7 +58,7 @@ const updatePreview = () => {
   const usesPm2 = isLinux && value.serviceManager === "pm2";
   $("service-manager-field").classList.toggle("hidden", !isLinux);
   $("service-manager-help").textContent = usesPm2
-    ? "使用当前部署用户已有的 PM2 daemon；需提前配置开机恢复。mini-tunnel 二进制会设置 CAP_NET_ADMIN 文件能力。"
+    ? "使用当前部署用户已有的 PM2 daemon；需提前配置开机恢复。root daemon 直接使用 root 权限；非 root 用户需要 CAP_NET_ADMIN 文件能力。"
     : "systemd 负责开机启动和进程重启";
   $("platform-help").textContent = isMacOS
     ? "需要 macOS、管理员权限和 TUN 支持"
@@ -92,7 +92,7 @@ const updatePreview = () => {
     : isWindows
       ? "需要管理员 PowerShell 5.1+，并能访问 GitHub API 与 Wintun 官方下载站。GitHub CLI（gh）可选；安装后会额外验证 Sigstore 来源证明。默认添加仅适用于 mini-tunnel.exe 的 UDP 入站规则；可取消上方选项或运行脚本时加 -DisableDirectUdpFirewallRule。"
       : usesPm2
-        ? "目标 Linux 需安装 git、curl、Python 3、tar、gzip、PM2、libcap 工具和 TUN；PM2 必须由部署用户安装并已配置开机恢复。gh 可选，装有时会验证 Sigstore 来源证明。"
+        ? "目标 Linux 需安装 git、curl、Python 3、tar、gzip、PM2 和 TUN；PM2 必须由部署用户安装并已配置开机恢复。非 root PM2 用户还需 libcap 工具。gh 可选，装有时会验证 Sigstore 来源证明。"
         : "目标 Linux 需安装 git、curl、Python 3、tar 和 gzip，并启用 systemd 与 TUN。gh 可选；装有支持验签的版本时会验证 Sigstore 来源证明。";
   const documentation = $("platform-doc-link");
   documentation.href = isMacOS
