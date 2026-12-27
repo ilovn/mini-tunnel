@@ -117,6 +117,7 @@ else
     *) die "service manager must be systemd or pm2" ;;
   esac
 fi
+[[ -x "$install_script" ]] || die "peer installer is not executable: $install_script"
 
 if [[ "$validate_only" == true || ${EUID:-$(id -u)} -eq 0 ]]; then
   "$install_script" --binary "$binary" "${install_args[@]}"

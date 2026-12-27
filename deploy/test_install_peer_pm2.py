@@ -57,6 +57,9 @@ class InstallPeerPm2Tests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("manager=pm2 user=testpeer", result.stdout)
 
+    def test_pm2_installer_is_executable_for_quick_install_wrapper(self) -> None:
+        self.assertTrue(os.access(INSTALLER, os.X_OK), "quick-install-peer.sh executes this installer directly")
+
     def test_rejects_root_pm2_user_and_unsafe_invite_permissions(self) -> None:
         result = self.run_installer("--pm2-user", "root")
         self.assertNotEqual(result.returncode, 0)
