@@ -153,18 +153,28 @@
                     ></span
                   ></label>
                   <div class="field full">
+                    <span>本机网络记录</span>
+                    <div class="id-input-row">
+                      <select id="saved-network" aria-label="载入本机保存的网络"></select>
+                      <button type="button" id="save-network-record" class="inline-button">保存当前网络</button>
+                      <button type="button" id="delete-network-record" class="inline-button" disabled>删除记录</button>
+                    </div>
+                    <small>配置草稿会自动保存在此浏览器；网络记录可载入重复部署。记录仅在本机，不会上传。</small>
+                  </div>
+                  <div class="field full">
                     <span>快速操作</span>
                     <div class="result-actions">
                       <button type="button" id="online-create-network" class="secondary-button">创建网络</button>
                       <button type="button" id="online-create-invite" class="primary-button" disabled>生成设备邀请和脚本 →</button>
                       <button type="button" id="online-generate-upgrade" class="secondary-button hidden">生成 macOS 覆盖升级脚本</button>
                     </div>
-                    <small id="online-setup-status" role="status">输入 Coordinator 地址后，可在线创建网络。管理员凭据仅保存在当前页面内存。</small>
+                    <small id="online-setup-status" role="status">输入 Coordinator 地址后，可在线创建网络。</small>
                   </div>
                   <label class="field full">
                     <span>管理员密钥</span>
                     <div class="id-input-row"><input id="online-admin-token" type="password" autocomplete="off" spellcheck="false" placeholder="创建网络成功后会自动填入" /><button type="button" id="reveal-admin-token" class="inline-button" aria-pressed="false">显示</button><button type="button" id="copy-admin-token" class="inline-button" disabled>复制</button></div>
-                    <small>创建成功后请复制并妥善保存。密钥不会保存到浏览器；刷新页面后无法找回。不要把管理员密钥发给普通节点。</small>
+                    <small>不要把管理员密钥发给普通节点。默认不保存；如勾选下方选项，密钥会以明文保存在此浏览器的本地存储，当前设备上的浏览器配置文件程序可能读取。</small>
+                    <span class="check-row"><input id="remember-admin-token" type="checkbox" /><span>记住管理员密钥并随网络记录保存在此浏览器</span></span>
                   </label>
                   <label class="field"
                     ><span>IPv4 网段</span
@@ -193,6 +203,10 @@
                   >
                 </div>
               </details>
+              <div class="field full local-record-controls">
+                <span id="local-save-status" role="status">正在读取本机配置记录…</span>
+                <button type="button" id="clear-local-data" class="inline-button">清除本地配置与记录</button>
+              </div>
               <label class="field"
                 ><span>节点名称</span
                 ><input id="instance" value="my-device" maxlength="48" /><small
@@ -293,8 +307,7 @@
             </div>
             <div class="form-bottom">
               <p>
-                <span class="lock-icon">▣</span> 邀请 token
-                不会发送到网站，也不会保存在浏览器。
+                <span class="lock-icon">▣</span> 一次性邀请和生成脚本不会保存在浏览器；网络配置只保存在本机。
               </p>
               <button type="submit" class="primary-button">
                 生成部署脚本 <span>→</span>

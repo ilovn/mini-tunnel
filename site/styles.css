@@ -425,6 +425,22 @@ legend,
   padding: 0;
   accent-color: var(--green);
 }
+.check-row > span {
+  font-size: 10px;
+  color: #657169;
+  line-height: 1.5;
+}
+.local-record-controls {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 10px;
+}
+.local-record-controls > span {
+  font-size: 10px;
+  font-weight: 400;
+}
 .field input:focus,
 .field select:focus {
   border-color: #66a27d;

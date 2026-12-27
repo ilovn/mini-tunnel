@@ -7,6 +7,14 @@ import {
   validateNetworkSetup,
 } from "./generator.mjs";
 import { createInvite, createNetwork } from "./coordinator.mjs";
+import {
+  clearLocalData,
+  deleteNetwork,
+  listNetworks,
+  readDraft,
+  saveNetwork,
+  writeDraft,
+} from "./local-store.mjs";
 
 const $ = (id) => document.getElementById(id);
 const form = $("config-form");
@@ -129,10 +137,109 @@ const escapeHtml = (value) =>
         char
       ],
   );
+const draftValues = () => ({
+  ...config(),
+  networkName: $("networkName").value.trim(),
+  networkCidr: $("networkCidr").value.trim(),
+});
+const saveDraft = () => {
+  const saved = writeDraft(draftValues());
+  $("local-save-status").textContent = saved
+    ? "配置草稿已自动保存在此浏览器（不含管理员密钥）"
+    : "浏览器存储不可用，配置草稿未保存";
+};
+const refreshNetworkRecords = (selectedKey = "") => {
+  const select = $("saved-network");
+  const networks = listNetworks();
+  select.replaceChildren(new Option("选择本机保存的网络…", ""));
+  for (const network of networks) {
+    const key = `${network.coordinatorUrl}\n${network.networkId}`;
+    const label = `${network.name || "未命名网络"} · ${network.networkId}`;
+    select.add(new Option(label, key));
+  }
+  select.value = selectedKey || "";
+  $("delete-network-record").disabled = !select.value;
+};
+const saveCurrentNetworkRecord = () => {
+  const networkId = $("networkId").value.trim();
+  const coordinatorUrl = $("coordinatorUrl").value.trim();
+  if (!networkId || !coordinatorUrl) {
+    $("local-save-status").textContent = "先填写 Coordinator 地址和网络 ID，再保存网络记录。";
+    return false;
+  }
+  const keepSecret = $("remember-admin-token").checked;
+  const record = {
+    networkId,
+    coordinatorUrl,
+    name: $("networkName").value.trim(),
+    cidr: $("networkCidr").value.trim(),
+    coordinatorCa: $("coordinatorCa").value.trim(),
+    config: config(),
+    ...(keepSecret && $("online-admin-token").value.trim()
+      ? { adminToken: $("online-admin-token").value.trim() }
+      : {}),
+  };
+  const saved = saveNetwork(record);
+  refreshNetworkRecords(`${coordinatorUrl}\n${networkId}`);
+  $("local-save-status").textContent = saved
+    ? keepSecret && record.adminToken
+      ? "网络记录与管理员密钥已保存在此浏览器。该密钥可被本机浏览器配置文件中的程序读取。"
+      : "网络记录已保存在此浏览器；管理员密钥未保存。"
+    : "无法写入浏览器本地存储，请检查浏览器设置或可用空间。";
+  return saved;
+};
+const loadSelectedNetwork = () => {
+  const [coordinatorUrl, networkId] = $("saved-network").value.split("\n");
+  if (!networkId) return;
+  const record = listNetworks().find(
+    (item) => item.coordinatorUrl === coordinatorUrl && item.networkId === networkId,
+  );
+  if (!record) return;
+  $("coordinatorUrl").value = record.coordinatorUrl || "";
+  $("networkId").value = record.networkId || "";
+  $("networkName").value = record.name || "";
+  $("networkCidr").value = record.cidr || "";
+  $("coordinatorCa").value = record.coordinatorCa || "";
+  if (record.config) {
+    for (const id of ids) {
+      if (id !== "networkId" && id !== "coordinatorUrl" && id !== "networkName" && id !== "networkCidr" && id !== "coordinatorCa" && record.config[id] !== undefined) {
+        $(id).value = record.config[id];
+      }
+    }
+    if (record.config.coordinatorMode) {
+      const radio = document.querySelector(`input[name="coordinatorMode"][value="${record.config.coordinatorMode}"]`);
+      if (radio) radio.checked = true;
+    }
+  }
+  const token = record.adminToken || "";
+  $("online-admin-token").value = token;
+  $("remember-admin-token").checked = Boolean(token);
+  $("online-create-invite").disabled = !token;
+  $("copy-admin-token").disabled = !token;
+  $("copy-network-id").disabled = !record.networkId;
+  updatePreview();
+  updateNetworkCommand();
+  saveDraft();
+  $("local-save-status").textContent = token
+    ? "已载入网络与管理员密钥，请只在可信设备上使用。"
+    : "已载入网络记录。管理员密钥未保存，请输入后生成邀请。";
+};
+
+for (const [id, value] of Object.entries(readDraft())) {
+  if (ids.includes(id) && typeof value === "string") $(id).value = value;
+  if (["networkName", "networkCidr"].includes(id) && typeof value === "string") $(id).value = value;
+  if (id === "enableDirectUdpFirewallRule" && typeof value === "boolean") $(id).checked = value;
+  if (id === "coordinatorMode" && typeof value === "string") {
+    const radio = document.querySelector(`input[name="coordinatorMode"][value="${value}"]`);
+    if (radio) radio.checked = true;
+  }
+}
+refreshNetworkRecords();
 form.addEventListener("input", () => {
   updatePreview();
   updateNetworkCommand();
   $("copy-network-id").disabled = !$('networkId').value.trim();
+  saveDraft();
 });
 form.addEventListener("change", (event) => {
   updatePreview();
@@ -145,6 +252,40 @@ form.addEventListener("change", (event) => {
         ? "填写自建或私有部署的 Coordinator；私有 CA 可在高级选项指定。"
         : "填写管理员提供的 Coordinator 地址。";
   }
+  saveDraft();
+});
+$("save-network-record").addEventListener("click", saveCurrentNetworkRecord);
+$("saved-network").addEventListener("change", loadSelectedNetwork);
+$("delete-network-record").addEventListener("click", () => {
+  const [coordinatorUrl, networkId] = $("saved-network").value.split("\n");
+  if (!networkId) return;
+  deleteNetwork(networkId, coordinatorUrl);
+  refreshNetworkRecords();
+  $("local-save-status").textContent = "已删除选中的本地网络记录。";
+});
+$("clear-local-data").addEventListener("click", () => {
+  if (!window.confirm("清除本浏览器保存的配置草稿和全部网络记录？")) return;
+  clearLocalData();
+  $("online-admin-token").value = "";
+  $("remember-admin-token").checked = false;
+  $("online-create-invite").disabled = true;
+  $("copy-admin-token").disabled = true;
+  refreshNetworkRecords();
+  $("local-save-status").textContent = "已清除本地配置草稿和网络记录。";
+});
+$("remember-admin-token").addEventListener("change", () => {
+  if (!$("remember-admin-token").checked) {
+    const [coordinatorUrl, networkId] = $("saved-network").value.split("\n");
+    if (networkId) {
+      const current = listNetworks().find((item) => item.networkId === networkId && item.coordinatorUrl === coordinatorUrl);
+      if (current) {
+        const { adminToken: _removed, ...withoutSecret } = current;
+        saveNetwork(withoutSecret);
+      }
+    }
+    $("local-save-status").textContent = "管理员密钥将不会保存在本地记录。点击“保存网络记录”后更新该记录。";
+  }
+  saveDraft();
 });
 $("generate-id-button").addEventListener("click", () => {
   $("networkId").value = generateNetworkId();
@@ -193,6 +334,7 @@ $("online-create-network").addEventListener("click", async () => {
     $("copy-admin-token").disabled = false;
     $("online-create-invite").disabled = false;
     $("online-setup-status").textContent = `网络已创建：${created.network_id}。管理员密钥已填入下方，请先复制保存，再为设备生成邀请。`;
+    saveCurrentNetworkRecord();
     updatePreview();
     updateNetworkCommand();
   } catch (error) {
@@ -320,3 +462,4 @@ $("download-button").addEventListener("click", () => {
 form.addEventListener("reset", renderErrors);
 updatePreview();
 updateNetworkCommand();
+saveDraft();

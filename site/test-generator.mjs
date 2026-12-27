@@ -13,6 +13,14 @@ import {
 } from "./generator.mjs";
 import { deploymentCommit } from "./deployment-commit.mjs";
 import { createInvite, createNetwork } from "./coordinator.mjs";
+import {
+  clearLocalData,
+  deleteNetwork,
+  listNetworks,
+  readDraft,
+  saveNetwork,
+  writeDraft,
+} from "./local-store.mjs";
 
 const base = {
   platform: "ubuntu",
@@ -238,6 +246,32 @@ const generatedId = generateNetworkId({
   },
 });
 assert.equal(generatedId, "00000000-0000-4000-8000-000000000000");
+{
+  const values = new Map();
+  const storage = {
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: (key) => values.delete(key),
+  };
+  assert.equal(writeDraft({ coordinatorUrl: "https://coord.example", networkId: base.networkId, adminToken: "must-not-persist", inviteToken: "also-secret" }, storage), true);
+  const draft = readDraft(storage);
+  assert.equal(draft.networkId, base.networkId);
+  assert.equal("adminToken" in draft, false);
+  assert.equal("inviteToken" in draft, false);
+  assert.doesNotMatch(values.get("mini-tunnel.setup.draft.v1"), /must-not-persist|also-secret/);
+
+  assert.equal(saveNetwork({ networkId: base.networkId, coordinatorUrl: base.coordinatorUrl, name: "office", adminToken: "explicitly-remembered" }, storage), true);
+  assert.equal(listNetworks(storage)[0].adminToken, "explicitly-remembered");
+  assert.equal(saveNetwork({ networkId: base.networkId, coordinatorUrl: base.coordinatorUrl, name: "renamed" }, storage), true);
+  assert.equal(listNetworks(storage).length, 1);
+  assert.equal(listNetworks(storage)[0].adminToken, undefined);
+  assert.equal(saveNetwork({ networkId: "another-network", coordinatorUrl: base.coordinatorUrl }, storage), true);
+  assert.equal(deleteNetwork("another-network", base.coordinatorUrl, storage), true);
+  assert.equal(listNetworks(storage).length, 1);
+  assert.equal(clearLocalData(storage), true);
+  assert.deepEqual(readDraft(storage), {});
+  assert.deepEqual(listNetworks(storage), []);
+}
 const networkSetup = {
   networkId: generatedId,
   coordinatorUrl: base.coordinatorUrl,
