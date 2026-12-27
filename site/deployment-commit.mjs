@@ -1,2 +1,2 @@
 // Fallback for serving this directory directly. GitHub Pages stamps its build commit.
-export const deploymentCommit = "7eb541fc0e5e3ec05de15422f48554f19e4a1645";
+export const deploymentCommit = "98c652be074de652bcf29773039ae4e35f2a8c59";
