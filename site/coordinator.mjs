@@ -32,3 +32,11 @@ export function createInvite(url, networkId, adminToken, fetchImpl) {
     fetchImpl,
   );
 }
+
+export function getNetworkAdminStatus(url, networkId, adminToken, fetchImpl) {
+  return jsonRequest(
+    `${url.replace(/\/$/, "")}/v1/networks/${encodeURIComponent(networkId)}/admin/status`,
+    { admin_token: adminToken },
+    fetchImpl,
+  );
+}

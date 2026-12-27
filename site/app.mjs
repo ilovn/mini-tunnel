@@ -6,7 +6,7 @@ import {
   validateConfig,
   validateNetworkSetup,
 } from "./generator.mjs";
-import { createInvite, createNetwork } from "./coordinator.mjs";
+import { createInvite, createNetwork, getNetworkAdminStatus } from "./coordinator.mjs";
 import {
   clearLocalData,
   deleteNetwork,
@@ -148,6 +148,51 @@ const saveDraft = () => {
     ? "配置草稿已自动保存在此浏览器（不含管理员密钥）"
     : "浏览器存储不可用，配置草稿未保存";
 };
+const updateAdminStatusButton = () => {
+  $("query-network-status").disabled = !(
+    $("coordinatorUrl").value.trim() &&
+    $("networkId").value.trim() &&
+    $("online-admin-token").value.trim()
+  );
+};
+const clearNetworkStatus = () => {
+  $("network-status-panel").classList.add("hidden");
+  $("network-status-members").replaceChildren();
+  $("network-status-message").textContent = "";
+};
+const renderNetworkStatus = (status) => {
+  $("status-cidr").textContent = status.cidr;
+  $("status-member-count").textContent = String(status.member_count);
+  $("status-invite-count").textContent = String(status.pending_invite_count);
+  const body = $("network-status-members");
+  body.replaceChildren();
+  for (const member of status.members) {
+    const row = document.createElement("tr");
+    const cells = [
+      member.device_id,
+      member.assigned_ipv4,
+      String(member.candidate_count),
+      member.last_candidate_update_ms > 0
+        ? new Date(member.last_candidate_update_ms).toLocaleString()
+        : "尚未上报",
+    ];
+    for (const value of cells) {
+      const cell = document.createElement("td");
+      cell.textContent = value;
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  if (status.members.length === 0) {
+    const row = document.createElement("tr");
+    const cell = document.createElement("td");
+    cell.colSpan = 4;
+    cell.textContent = "还没有设备加入此网络";
+    row.append(cell);
+    body.append(row);
+  }
+  $("network-status-panel").classList.remove("hidden");
+};
 const refreshNetworkRecords = (selectedKey = "") => {
   const select = $("saved-network");
   const networks = listNetworks();
@@ -217,6 +262,8 @@ const loadSelectedNetwork = () => {
   $("online-create-invite").disabled = !token;
   $("copy-admin-token").disabled = !token;
   $("copy-network-id").disabled = !record.networkId;
+  updateAdminStatusButton();
+  clearNetworkStatus();
   updatePreview();
   updateNetworkCommand();
   saveDraft();
@@ -235,10 +282,12 @@ for (const [id, value] of Object.entries(readDraft())) {
   }
 }
 refreshNetworkRecords();
-form.addEventListener("input", () => {
+form.addEventListener("input", (event) => {
   updatePreview();
   updateNetworkCommand();
   $("copy-network-id").disabled = !$('networkId').value.trim();
+  updateAdminStatusButton();
+  if (["coordinatorUrl", "networkId"].includes(event.target.id)) clearNetworkStatus();
   saveDraft();
 });
 form.addEventListener("change", (event) => {
@@ -253,6 +302,29 @@ form.addEventListener("change", (event) => {
         : "填写管理员提供的 Coordinator 地址。";
   }
   saveDraft();
+});
+$("query-network-status").addEventListener("click", async () => {
+  const url = $("coordinatorUrl").value.trim();
+  const networkId = $("networkId").value.trim();
+  const adminToken = $("online-admin-token").value.trim();
+  if (!url || !networkId || !adminToken) return;
+  clearNetworkStatus();
+  const button = $("query-network-status");
+  button.disabled = true;
+  $("network-status-message").textContent = "正在安全查询 Coordinator…";
+  try {
+    const status = await getNetworkAdminStatus(url, networkId, adminToken);
+    renderNetworkStatus(status);
+    $("network-status-message").textContent = "查询完成。Coordinator 不提供在线心跳，节点在线情况请在节点本机查看 peer status。";
+  } catch (error) {
+    $("network-status-message").textContent = /unauthorized/i.test(error.message)
+      ? "管理员密钥无效，或该密钥不属于当前 Coordinator 和网络。"
+      : /HTTP 404/i.test(error.message)
+        ? "该 Coordinator 版本尚不支持网络状态查询，需要升级到包含管理员状态接口的版本。"
+        : error.message;
+  } finally {
+    updateAdminStatusButton();
+  }
 });
 $("save-network-record").addEventListener("click", saveCurrentNetworkRecord);
 $("saved-network").addEventListener("change", loadSelectedNetwork);
@@ -270,6 +342,8 @@ $("clear-local-data").addEventListener("click", () => {
   $("remember-admin-token").checked = false;
   $("online-create-invite").disabled = true;
   $("copy-admin-token").disabled = true;
+  updateAdminStatusButton();
+  clearNetworkStatus();
   refreshNetworkRecords();
   $("local-save-status").textContent = "已清除本地配置草稿和网络记录。";
 });
@@ -334,6 +408,7 @@ $("online-create-network").addEventListener("click", async () => {
     $("copy-admin-token").disabled = false;
     $("online-create-invite").disabled = false;
     $("online-setup-status").textContent = `网络已创建：${created.network_id}。管理员密钥已填入下方，请先复制保存，再为设备生成邀请。`;
+    updateAdminStatusButton();
     saveCurrentNetworkRecord();
     updatePreview();
     updateNetworkCommand();
@@ -354,6 +429,8 @@ $("online-admin-token").addEventListener("input", (event) => {
   const hasToken = Boolean(event.target.value.trim());
   $("online-create-invite").disabled = !hasToken;
   $("copy-admin-token").disabled = !hasToken;
+  updateAdminStatusButton();
+  clearNetworkStatus();
 });
 $("reveal-admin-token").addEventListener("click", (event) => {
   const input = $("online-admin-token");
@@ -462,4 +539,5 @@ $("download-button").addEventListener("click", () => {
 form.addEventListener("reset", renderErrors);
 updatePreview();
 updateNetworkCommand();
+updateAdminStatusButton();
 saveDraft();

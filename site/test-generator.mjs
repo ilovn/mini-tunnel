@@ -12,7 +12,7 @@ import {
   validateNetworkSetup,
 } from "./generator.mjs";
 import { deploymentCommit } from "./deployment-commit.mjs";
-import { createInvite, createNetwork } from "./coordinator.mjs";
+import { createInvite, createNetwork, getNetworkAdminStatus } from "./coordinator.mjs";
 import {
   clearLocalData,
   deleteNetwork,
@@ -234,10 +234,13 @@ const fakeFetch = async (url, options) => {
 };
 await createNetwork("https://coordinator.example/", { name: "test", cidr: "10.77.0.0/24", network_id: base.networkId }, fakeFetch);
 await createInvite("https://coordinator.example", base.networkId, "admin-secret", fakeFetch);
+await getNetworkAdminStatus("https://coordinator.example", base.networkId, "admin-secret", fakeFetch);
 assert.equal(requests[0].url, "https://coordinator.example/v1/networks");
 assert.equal(requests[0].body.network_id, base.networkId);
 assert.equal(requests[1].url, `https://coordinator.example/v1/networks/${base.networkId}/invites`);
 assert.equal(requests[1].body.admin_token, "admin-secret");
+assert.equal(requests[2].url, `https://coordinator.example/v1/networks/${base.networkId}/admin/status`);
+assert.equal(requests[2].body.admin_token, "admin-secret");
 
 const generatedId = generateNetworkId({
   getRandomValues(bytes) {

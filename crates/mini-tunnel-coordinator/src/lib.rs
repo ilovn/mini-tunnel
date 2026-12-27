@@ -30,7 +30,8 @@ use mini_tunnel_protocol::{
     ApiErrorResponse, CandidateUpdateRequest, CandidateUpdateResponse, CreateInviteRequest,
     CreateInviteResponse, CreateNetworkRequest, CreateNetworkResponse, DeleteNetworkRequest,
     DeleteNetworkResponse, IceCredentials, JoinNetworkRequest, JoinNetworkResponse,
-    MAX_NETWORK_MEMBERS, PeerInfo, PeerListRequest, PeerListResponse, RELAY_TICKET_VERSION,
+    MAX_NETWORK_MEMBERS, NetworkAdminMemberStatus, NetworkAdminStatusRequest,
+    NetworkAdminStatusResponse, PeerInfo, PeerListRequest, PeerListResponse, RELAY_TICKET_VERSION,
     RelayTicketClaims, RelayTicketRequest, RelayTicketResponse, RevokeMemberRequest,
     RevokeMemberResponse, RotateAdminTokenRequest, RotateAdminTokenResponse,
     candidate_signing_bytes, candidate_signing_bytes_with_ice, device_id_from_public_key,
@@ -1017,6 +1018,42 @@ impl CoordinatorState {
         Ok(CreateInviteResponse {
             invite_token,
             expires_in_seconds: INVITE_TTL.as_secs(),
+        })
+    }
+
+    async fn network_admin_status(
+        &self,
+        network_id: Uuid,
+        request: NetworkAdminStatusRequest,
+    ) -> Result<NetworkAdminStatusResponse, ApiError> {
+        let now_ms = unix_time_ms().ok_or(ApiError::Internal)?;
+        let store = self.inner.read().await;
+        let network = store.networks.get(&network_id).ok_or(ApiError::NotFound)?;
+        if !constant_time_equal(&network.admin_token_hash, &token_hash(&request.admin_token)) {
+            self.record_admin_auth_failure("network_status_denied", network_id);
+            return Err(ApiError::Unauthorized);
+        }
+        let mut members: Vec<_> = network
+            .members
+            .iter()
+            .map(|(device_id, member)| NetworkAdminMemberStatus {
+                device_id: device_id.clone(),
+                assigned_ipv4: member.address.to_string(),
+                candidate_count: member.candidates.len(),
+                last_candidate_update_ms: member.last_candidate_timestamp_ms,
+            })
+            .collect();
+        members.sort_by(|left, right| left.device_id.cmp(&right.device_id));
+        let pending_invite_count = network
+            .invites
+            .values()
+            .filter(|invite| invite.consumed_by.is_none() && invite.expires_at_ms > now_ms)
+            .count();
+        Ok(NetworkAdminStatusResponse {
+            cidr: network.cidr.to_string(),
+            member_count: members.len(),
+            pending_invite_count,
+            members,
         })
     }
 
@@ -2410,6 +2447,10 @@ pub fn router_with_state(state: CoordinatorState) -> Router {
         )
         .route("/v1/networks/{network_id}/invites", post(create_invite))
         .route(
+            "/v1/networks/{network_id}/admin/status",
+            post(network_admin_status),
+        )
+        .route(
             "/v1/networks/{network_id}/members/revoke",
             post(revoke_member),
         )
@@ -2427,8 +2468,8 @@ pub fn router_with_state(state: CoordinatorState) -> Router {
         .with_state(state)
 }
 
-/// Optional exact-origin CORS for the public setup wizard. Only network creation
-/// and invite issuance are exposed to browsers; admin tokens remain capabilities.
+/// Optional exact-origin CORS for the public setup wizard. Network creation,
+/// invite issuance, and authenticated read-only status are exposed to browsers.
 async fn browser_setup_cors(request: Request, next: Next) -> Response {
     let origin = request.headers().get(header::ORIGIN).cloned();
     let allowed_origin = std::env::var("MINI_TUNNEL_SETUP_ALLOWED_ORIGIN").ok();
@@ -2453,8 +2494,9 @@ async fn browser_setup_cors(request: Request, next: Next) -> Response {
 }
 
 fn setup_cors_allowed(origin: Option<&str>, allowed_origin: Option<&str>, path: &str) -> bool {
-    let supported_path =
-        path == "/v1/networks" || (path.starts_with("/v1/networks/") && path.ends_with("/invites"));
+    let supported_path = path == "/v1/networks"
+        || (path.starts_with("/v1/networks/")
+            && (path.ends_with("/invites") || path.ends_with("/admin/status")));
     supported_path && allowed_origin.is_some() && origin == allowed_origin
 }
 
@@ -2777,6 +2819,19 @@ async fn create_invite(
     let network_id = Uuid::parse_str(&network_id)
         .map_err(|_| ApiError::InvalidRequest("network_id must be a UUID"))?;
     state.create_invite(network_id, request).await.map(Json)
+}
+
+async fn network_admin_status(
+    State(state): State<CoordinatorState>,
+    Path(network_id): Path<String>,
+    Json(request): Json<NetworkAdminStatusRequest>,
+) -> Result<Json<NetworkAdminStatusResponse>, ApiError> {
+    let network_id = Uuid::parse_str(&network_id)
+        .map_err(|_| ApiError::InvalidRequest("network_id must be a UUID"))?;
+    state
+        .network_admin_status(network_id, request)
+        .await
+        .map(Json)
 }
 
 async fn delete_network(
@@ -3342,6 +3397,11 @@ mod tests {
             Some(site),
             "/v1/networks/81af0d3b-be18-4b8f-976e-2b2a37ddfbc9/invites"
         ));
+        assert!(setup_cors_allowed(
+            Some(site),
+            Some(site),
+            "/v1/networks/81af0d3b-be18-4b8f-976e-2b2a37ddfbc9/admin/status"
+        ));
         assert!(!setup_cors_allowed(
             Some("https://evil.example"),
             Some(site),
@@ -3357,6 +3417,76 @@ mod tests {
             Some(site),
             Some(site),
             "/v1/networks/x/members/revoke"
+        ));
+    }
+
+    #[tokio::test]
+    async fn network_admin_status_requires_capability_and_reports_membership() {
+        let state = CoordinatorState::default();
+        let created = state
+            .create_network(CreateNetworkRequest {
+                name: "status-test".to_owned(),
+                cidr: "10.88.0.0/24".to_owned(),
+                network_id: None,
+            })
+            .await
+            .expect("network creation");
+        let network_id = Uuid::parse_str(&created.network_id).expect("network UUID");
+        state
+            .create_invite(
+                network_id,
+                CreateInviteRequest {
+                    admin_token: created.admin_token.clone(),
+                },
+            )
+            .await
+            .expect("invite creation");
+        {
+            let mut store = state.inner.write().await;
+            let network = store
+                .networks
+                .get_mut(&network_id)
+                .expect("created network");
+            network.members.insert(
+                "device-for-status".to_owned(),
+                Member {
+                    address: "10.88.0.2".parse().expect("member IPv4"),
+                    public_key: [5; 32],
+                    candidates: vec!["192.0.2.4:42000".to_owned()],
+                    last_candidate_timestamp_ms: 1_800_000_000_000,
+                },
+            );
+        }
+        let status = state
+            .network_admin_status(
+                network_id,
+                NetworkAdminStatusRequest {
+                    admin_token: created.admin_token.clone(),
+                },
+            )
+            .await
+            .expect("authorized status");
+        assert_eq!(status.cidr, "10.88.0.0/24");
+        assert_eq!(status.member_count, 1);
+        assert_eq!(status.pending_invite_count, 1);
+        assert_eq!(status.members[0].device_id, "device-for-status");
+        assert_eq!(status.members[0].assigned_ipv4, "10.88.0.2");
+        assert_eq!(status.members[0].candidate_count, 1);
+        assert_eq!(
+            status.members[0].last_candidate_update_ms,
+            1_800_000_000_000
+        );
+
+        assert!(matches!(
+            state
+                .network_admin_status(
+                    network_id,
+                    NetworkAdminStatusRequest {
+                        admin_token: "wrong-admin-capability".to_owned(),
+                    },
+                )
+                .await,
+            Err(ApiError::Unauthorized)
         ));
     }
 

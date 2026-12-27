@@ -425,6 +425,31 @@ impl_redacted_debug!(CreateInviteRequest, [admin_token]; []);
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct NetworkAdminStatusRequest {
+    pub admin_token: String,
+}
+
+impl_redacted_debug!(NetworkAdminStatusRequest, [admin_token]; []);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkAdminMemberStatus {
+    pub device_id: String,
+    pub assigned_ipv4: String,
+    pub candidate_count: usize,
+    /// Last timestamp reported by this member when publishing candidates; zero means never.
+    pub last_candidate_update_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetworkAdminStatusResponse {
+    pub cidr: String,
+    pub member_count: usize,
+    pub pending_invite_count: usize,
+    pub members: Vec<NetworkAdminMemberStatus>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RevokeMemberRequest {
     pub admin_token: String,
     pub device_id: String,

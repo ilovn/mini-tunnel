@@ -176,6 +176,26 @@
                     <small>不要把管理员密钥发给普通节点。默认不保存；如勾选下方选项，密钥会以明文保存在此浏览器的本地存储，当前设备上的浏览器配置文件程序可能读取。</small>
                     <span class="check-row"><input id="remember-admin-token" type="checkbox" /><span>记住管理员密钥并随网络记录保存在此浏览器</span></span>
                   </label>
+                  <div class="field full">
+                    <div class="result-actions">
+                      <button type="button" id="query-network-status" class="secondary-button" disabled>查询网络与节点</button>
+                    </div>
+                    <small>仅向上方填写的 Coordinator 发送管理员密钥。查询结果只显示已接入节点和候选更新时间；Coordinator 不记录节点心跳，因此不能据此判断节点当前在线。</small>
+                    <div id="network-status-message" class="status-message" role="status" aria-live="polite"></div>
+                    <section id="network-status-panel" class="network-status-panel hidden" aria-label="网络状态">
+                      <div class="network-status-summary">
+                        <span>IPv4 网段 <b id="status-cidr">—</b></span>
+                        <span>已接入节点 <b id="status-member-count">0</b></span>
+                        <span>未过期邀请 <b id="status-invite-count">0</b></span>
+                      </div>
+                      <div class="network-status-table-wrap">
+                        <table>
+                          <thead><tr><th>设备 ID</th><th>虚拟 IPv4</th><th>候选数</th><th>最近上报</th></tr></thead>
+                          <tbody id="network-status-members"></tbody>
+                        </table>
+                      </div>
+                    </section>
+                  </div>
                   <label class="field"
                     ><span>IPv4 网段</span
                     ><div class="id-input-row"><input id="networkCidr" value="10.77.0.0/24" /><button type="button" id="suggest-cidr-button" class="inline-button">随机换一个</button></div><small

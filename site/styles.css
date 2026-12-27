@@ -441,6 +441,53 @@ legend,
   font-size: 10px;
   font-weight: 400;
 }
+.status-message {
+  min-height: 1.2em;
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.network-status-panel {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fbfcfa;
+}
+.network-status-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 20px;
+  padding: 12px;
+  color: var(--muted);
+  font-size: 10px;
+}
+.network-status-summary b {
+  margin-left: 4px;
+  color: var(--ink);
+  font-family: var(--mono);
+}
+.network-status-table-wrap {
+  overflow-x: auto;
+}
+.network-status-panel table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-size: 10px;
+}
+.network-status-panel th,
+.network-status-panel td {
+  padding: 9px 12px;
+  border-top: 1px solid var(--line);
+  white-space: nowrap;
+}
+.network-status-panel th {
+  color: var(--muted);
+  font-weight: 600;
+}
+.network-status-panel td:first-child {
+  font-family: var(--mono);
+}
 .field input:focus,
 .field select:focus {
   border-color: #66a27d;
