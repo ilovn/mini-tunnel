@@ -167,9 +167,14 @@ jobs:
             powershell -NoProfile -Command '$hash = (Get-FileHash -Algorithm SHA256 $env:ARCHIVE).Hash.ToLower(); [IO.File]::WriteAllText("$env:ARCHIVE.sha256", "$hash  $env:ARCHIVE`n", [Text.Encoding]::ASCII)'
           else
             install -m 0755 "target/$RUST_TARGET/release/mini-tunnel" dist/mini-tunnel
-            test "$(lipo -archs dist/mini-tunnel)" = "${RUST_TARGET%%-apple-darwin}"
+            case "$RUST_TARGET" in
+              aarch64-apple-darwin) mac_arch=arm64 ;;
+              x86_64-apple-darwin) mac_arch=x86_64 ;;
+              *) exit 1 ;;
+            esac
+            test "$(lipo -archs dist/mini-tunnel)" = "$mac_arch"
             vtool -show-build dist/mini-tunnel
-            if [[ "$(uname -m)" == "${RUST_TARGET%%-apple-darwin}" ]]; then
+            if [[ "$(uname -m)" == "$mac_arch" ]]; then
               dist/mini-tunnel --version
               dist/mini-tunnel --help >/dev/null
             fi
