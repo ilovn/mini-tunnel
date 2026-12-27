@@ -181,25 +181,69 @@ const renderNetworkStatus = (status) => {
   body.replaceChildren();
   for (const member of status.members) {
     const row = document.createElement("tr");
-    const cells = [
-      member.device_id,
-      member.assigned_ipv4,
-      String(member.candidate_count),
-      member.last_candidate_update_ms > 0
-        ? new Date(member.last_candidate_update_ms).toLocaleString()
-        : "尚未上报",
-    ];
-    for (const value of cells) {
-      const cell = document.createElement("td");
-      cell.textContent = value;
-      row.append(cell);
+    const deviceCell = document.createElement("td");
+    deviceCell.textContent = member.device_id;
+    row.append(deviceCell);
+    const addressCell = document.createElement("td");
+    addressCell.textContent = member.assigned_ipv4;
+    row.append(addressCell);
+    const candidateCell = document.createElement("td");
+    candidateCell.textContent = String(member.candidate_count);
+    row.append(candidateCell);
+
+    const endpointsCell = document.createElement("td");
+    const endpoints = Array.isArray(member.candidate_addresses)
+      ? member.candidate_addresses
+      : [];
+    if (endpoints.length > 0) {
+      const details = document.createElement("details");
+      details.className = "network-candidates";
+      const summary = document.createElement("summary");
+      summary.textContent = `查看 ${endpoints.length} 个地址`;
+      details.append(summary);
+      const list = document.createElement("ul");
+      for (const endpoint of endpoints) {
+        const item = document.createElement("li");
+        item.textContent = String(endpoint);
+        list.append(item);
+      }
+      details.append(list);
+      endpointsCell.append(details);
+    } else {
+      endpointsCell.textContent = member.candidate_count > 0
+        ? "Coordinator 未提供地址明细"
+        : "暂无候选地址";
     }
+    row.append(endpointsCell);
+
+    const updateCell = document.createElement("td");
+    if (member.last_candidate_update_ms > 0) {
+      const timestamp = Number(member.last_candidate_update_ms);
+      const date = document.createElement("time");
+      date.dateTime = new Date(timestamp).toISOString();
+      date.textContent = new Date(timestamp).toLocaleString();
+      updateCell.append(date);
+      const elapsed = Date.now() - timestamp;
+      const age = document.createElement("small");
+      age.className = "candidate-age";
+      age.textContent = elapsed < 0
+        ? "节点时钟晚于 Coordinator"
+        : elapsed < 60_000
+          ? `${Math.max(1, Math.floor(elapsed / 1000))} 秒前上报`
+          : elapsed < 3_600_000
+            ? `${Math.floor(elapsed / 60_000)} 分钟前上报`
+            : `${Math.floor(elapsed / 3_600_000)} 小时前上报`;
+      updateCell.append(age);
+    } else {
+      updateCell.textContent = "尚未上报";
+    }
+    row.append(updateCell);
     body.append(row);
   }
   if (status.members.length === 0) {
     const row = document.createElement("tr");
     const cell = document.createElement("td");
-    cell.colSpan = 4;
+    cell.colSpan = 5;
     cell.textContent = "还没有设备加入此网络";
     row.append(cell);
     body.append(row);
@@ -328,7 +372,7 @@ $("query-network-status").addEventListener("click", async () => {
   try {
     const status = await getNetworkAdminStatus(url, networkId, adminToken);
     renderNetworkStatus(status);
-    $("network-status-message").textContent = "查询完成。Coordinator 不提供在线心跳，节点在线情况请在节点本机查看 peer status。";
+    $("network-status-message").textContent = "查询完成。候选地址和更新时间已显示；Coordinator 不提供在线心跳，节点在线情况请在节点本机查看 peer status。";
   } catch (error) {
     $("network-status-message").textContent = /unauthorized/i.test(error.message)
       ? "管理员密钥无效，或该密钥不属于当前 Coordinator 和网络。"

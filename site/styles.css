@@ -488,6 +488,26 @@ legend,
 .network-status-panel td:first-child {
   font-family: var(--mono);
 }
+.network-candidates summary {
+  color: var(--green);
+  cursor: pointer;
+  font-weight: 600;
+}
+.network-candidates ul {
+  display: grid;
+  gap: 4px;
+  max-width: 320px;
+  margin: 8px 0 0;
+  padding-left: 16px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-family: var(--mono);
+}
+.candidate-age {
+  display: block;
+  margin-top: 3px;
+  color: var(--muted);
+}
 .field input:focus,
 .field select:focus {
   border-color: #66a27d;

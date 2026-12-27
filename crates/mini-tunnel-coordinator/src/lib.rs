@@ -1040,6 +1040,7 @@ impl CoordinatorState {
                 device_id: device_id.clone(),
                 assigned_ipv4: member.address.to_string(),
                 candidate_count: member.candidates.len(),
+                candidate_addresses: member.candidates.clone(),
                 last_candidate_update_ms: member.last_candidate_timestamp_ms,
             })
             .collect();
@@ -3472,6 +3473,7 @@ mod tests {
         assert_eq!(status.members[0].device_id, "device-for-status");
         assert_eq!(status.members[0].assigned_ipv4, "10.88.0.2");
         assert_eq!(status.members[0].candidate_count, 1);
+        assert_eq!(status.members[0].candidate_addresses, ["192.0.2.4:42000"]);
         assert_eq!(
             status.members[0].last_candidate_update_ms,
             1_800_000_000_000

@@ -436,6 +436,8 @@ pub struct NetworkAdminMemberStatus {
     pub device_id: String,
     pub assigned_ipv4: String,
     pub candidate_count: usize,
+    #[serde(default)]
+    pub candidate_addresses: Vec<String>,
     /// Last timestamp reported by this member when publishing candidates; zero means never.
     pub last_candidate_update_ms: u64,
 }
@@ -605,6 +607,19 @@ pub enum ProtocolError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn admin_member_status_accepts_responses_without_candidate_details() {
+        let member: NetworkAdminMemberStatus = serde_json::from_value(serde_json::json!({
+            "device_id": "device-1",
+            "assigned_ipv4": "10.2.0.2",
+            "candidate_count": 2,
+            "last_candidate_update_ms": 1_800_000_000_000_u64
+        }))
+        .expect("legacy status member");
+        assert!(member.candidate_addresses.is_empty());
+        assert_eq!(member.candidate_count, 2);
+    }
 
     #[test]
     fn protocol_debug_output_redacts_credentials_and_auth_proofs() {

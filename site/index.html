@@ -180,7 +180,7 @@
                     <div class="result-actions">
                       <button type="button" id="query-network-status" class="secondary-button" disabled>查询网络与节点</button>
                     </div>
-                    <small>仅向上方填写的 Coordinator 发送管理员密钥。查询结果只显示已接入节点和候选更新时间；Coordinator 不记录节点心跳，因此不能据此判断节点当前在线。</small>
+                    <small>仅向上方填写的 Coordinator 发送管理员密钥。查询会显示节点 ID、虚拟 IPv4、上报的连接候选地址和更新时间；候选地址可能包含公网或局域网 IP。Coordinator 不记录节点心跳，因此不能据此判断节点当前在线。</small>
                     <div id="network-status-message" class="status-message" role="status" aria-live="polite"></div>
                     <section id="network-status-panel" class="network-status-panel hidden" aria-label="网络状态">
                       <div class="network-status-summary">
@@ -190,7 +190,7 @@
                       </div>
                       <div class="network-status-table-wrap">
                         <table>
-                          <thead><tr><th>设备 ID</th><th>虚拟 IPv4</th><th>候选数</th><th>最近上报</th></tr></thead>
+                          <thead><tr><th>设备 ID</th><th>虚拟 IPv4</th><th>候选数</th><th>连接候选地址</th><th>最近上报</th></tr></thead>
                           <tbody id="network-status-members"></tbody>
                         </table>
                       </div>
