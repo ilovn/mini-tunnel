@@ -2,7 +2,7 @@
 
 The setup site can generate a Windows PowerShell installer for x64 and ARM64. It installs the prebuilt peer as a Windows Service Control Manager (SCM) service and uses the matching Wintun DLL. No Rust toolchain or compilation is needed on the target.
 
-This installer is **Beta**. The currently published `v0.3.0` Windows archives predate the hidden `windows-service-host` command, so the generated installer will stop with an explicit message until a newer Windows release is published. The setup site labels this state and will not silently install an incompatible release. Windows binaries are not Authenticode-signed.
+This installer is **Beta**. The generated installer checks the selected release for the required `windows-service-host` command before installing and stops with an explicit message when an incompatible archive is selected. Windows binaries are not Authenticode-signed.
 
 ## Requirements
 

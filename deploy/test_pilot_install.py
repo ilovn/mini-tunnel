@@ -28,7 +28,15 @@ class PilotDeploymentScriptTests(unittest.TestCase):
             env["PATH"] = f"{fake_bin}{os.pathsep}{env['PATH']}"
 
             result = subprocess.run(
-                [str(DEPLOY / "issue-pilot-invite.sh"), str(invite_path)],
+                [
+                    str(DEPLOY / "issue-pilot-invite.sh"),
+                    "--ssh-target", "admin@example.net",
+                    "--network-id", "11111111-1111-4111-8111-111111111111",
+                    "--coordinator-url", "https://coordinator.example.net",
+                    "--remote-binary", "/opt/mini-tunnel/mini-tunnel",
+                    "--remote-admin-token-file", "/etc/mini-tunnel/admin.token",
+                    str(invite_path),
+                ],
                 env=env,
                 capture_output=True,
                 text=True,
@@ -40,7 +48,7 @@ class PilotDeploymentScriptTests(unittest.TestCase):
             self.assertEqual(invite_path.read_text(encoding="utf-8"), "test-secret")
             self.assertEqual(stat.S_IMODE(invite_path.stat().st_mode), 0o600)
 
-    def test_quick_installer_passes_only_fixed_network_settings(self):
+    def test_quick_installer_passes_only_explicit_network_settings(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             root = Path(temp_dir)
             deploy_dir = root / "deploy"
@@ -71,6 +79,16 @@ class PilotDeploymentScriptTests(unittest.TestCase):
                 [
                     "bash",
                     str(deploy_dir / "quick-install-pilot.sh"),
+                    "--network-id",
+                    "11111111-1111-4111-8111-111111111111",
+                    "--coordinator-url",
+                    "https://coordinator.example.net",
+                    "--relay-server",
+                    "10.20.0.8:42001",
+                    "--udp-relay-server",
+                    "10.20.0.8:42003",
+                    "--stun-server",
+                    "192.0.2.10:3478",
                     "--invite-token-file",
                     str(invite_path),
                     "--instance",
@@ -85,10 +103,11 @@ class PilotDeploymentScriptTests(unittest.TestCase):
 
             self.assertEqual(result.returncode, 0, result.stderr)
             args = capture_path.read_text(encoding="utf-8")
-            self.assertIn("adc0a2c5-157b-48ea-8a2b-ae731a18fa58", args)
-            self.assertIn("https://mini-tunnel.szxiot.com", args)
-            self.assertIn("193.112.165.176:42001", args)
-            self.assertIn("193.112.165.176:42003", args)
+            self.assertIn("11111111-1111-4111-8111-111111111111", args)
+            self.assertIn("https://coordinator.example.net", args)
+            self.assertIn("10.20.0.8:42001", args)
+            self.assertIn("10.20.0.8:42003", args)
+            self.assertIn("192.0.2.10:3478", args)
             self.assertIn("server-a", args)
             self.assertIn("--validate-only", args)
             self.assertNotIn("placeholder", args)
@@ -119,7 +138,16 @@ class PilotDeploymentScriptTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
 
             result = subprocess.run(
-                ["bash", str(deploy_dir / "quick-install-pilot.sh"), "--invite-token-file", "/missing"],
+                [
+                    "bash",
+                    str(deploy_dir / "quick-install-pilot.sh"),
+                    "--network-id",
+                    "11111111-1111-4111-8111-111111111111",
+                    "--coordinator-url",
+                    "https://coordinator.example.net",
+                    "--invite-token-file",
+                    "/missing",
+                ],
                 capture_output=True,
                 text=True,
                 check=False,

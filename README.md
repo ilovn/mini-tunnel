@@ -1,6 +1,6 @@
 # mini-tunnel
 
-A minimal, peer-to-peer virtual network tunnel. The design baseline is in [`docs/architecture.md`](docs/architecture.md). The [setup wizard](https://ilovn.github.io/mini-tunnel/) generates Linux systemd and macOS LaunchDaemon peer installers and links the current desktop command-line downloads.
+A minimal, peer-to-peer virtual network tunnel. The design baseline is in [`docs/architecture.md`](docs/architecture.md). The [setup wizard](https://ilovn.github.io/mini-tunnel/) can create networks and invitations through an authorized Coordinator and generates peer installers for Linux systemd/PM2, macOS LaunchDaemon, and Windows SCM. For a full self-hosted deployment, start with the [self-hosting guide](docs/self-hosting.md); it covers the Coordinator, optional private Relay, enrollment, firewall boundaries, and platform runbooks.
 
 ## Current status
 
@@ -33,7 +33,7 @@ gh attestation verify mini-tunnel-linux-aarch64-ubuntu22.04.tar.gz \
 sha256sum --check mini-tunnel-linux-aarch64-ubuntu22.04.tar.gz.sha256
 ```
 
-Release [v0.3.0](https://github.com/ilovn/mini-tunnel/releases/tag/v0.3.0) includes macOS Intel/Apple Silicon and Windows x64/ARM64 command-line archives. The macOS release archives can now be installed as a managed LaunchDaemon through the setup wizard; they are not Apple-notarized. A Windows SCM installer is being added; the setup site labels it Beta and refuses releases that lack the service-host command. It becomes installable after a new Windows release is published. Windows binaries are not Authenticode-signed.
+Published release archives are available for Linux x86_64/ARM64, macOS Intel/Apple Silicon, and Windows x64/ARM64 from the [GitHub Releases page](https://github.com/ilovn/mini-tunnel/releases). The setup wizard checks that a selected Windows release contains the SCM service-host command before installing; the Windows service flow remains Beta. macOS release archives are not Apple-notarized, and Windows binaries are not Authenticode-signed. The target machine does not need Rust or Cargo when using a published binary.
 
 Start the coordinator:
 
@@ -68,6 +68,8 @@ Create a network and save the admin token in a secret manager. The token is disp
 ```sh
 cargo run -p mini-tunnel -- network create --name office --cidr 10.77.0.0/16
 ```
+
+For a browser-based flow, configure the Coordinator's exact setup-site origin and use the online panel in the [setup wizard](https://ilovn.github.io/mini-tunnel/). The panel can create a network, issue one-use device invitations, and show read-only membership details after you provide that network's admin token. Draft settings and network profiles stay in that browser's local storage; the admin token is not remembered unless you explicitly choose that option. See the [self-hosting guide](docs/self-hosting.md#online-setup-wizard) for Coordinator configuration and limits.
 
 Issue an invite from the administrator's shell. The admin token is read from the environment, not a command-line argument:
 
@@ -191,6 +193,8 @@ export MINI_TUNNEL_RELAY_TICKET_KEY='<base64url-32-byte-secret>'
 cargo run -p mini-tunnel -- coordinator serve
 cargo run -p mini-tunnel -- relay serve --listen 0.0.0.0:42001 --udp-listen 0.0.0.0:42003
 ```
+
+The Relay accepts short-lived Coordinator-signed tickets and forwards encrypted peer traffic. It has no per-network allowlist: every network whose Coordinator can sign with this Relay's ticket key is within its trust boundary. To keep a Relay private, bind TCP and UDP listeners to a private interface, route peers to that address over a private underlay, and allow only intended private networks in host/cloud firewalls. Peers outside that routed private underlay cannot use it. Read the [private Relay guide](docs/self-hosting.md#keep-a-relay-private) before opening listeners.
 
 For UDP relay fallback, configure `--udp-relay-server '<relay-host>:42003'` on both peers (or set `MINI_TUNNEL_UDP_RELAY_SERVER`); retain `--relay-server '<relay-host>:42001'` for TCP fallback. Connect tries ICE/UDP and advertised UDP/TCP candidates first, then a short-lived ticket-authorized UDP relay, then the TCP relay if configured. Listen accepts direct UDP/TCP for 35 seconds before requesting relay tickets. Both relay modes prove device-key possession and keep peer TLS/QUIC end-to-end encrypted. UDP relay becomes ready only after both ticketed devices authenticate; its outer datagrams are limited to 1232 bytes. For mesh mode, set both relay options on each device; UDP relay is used for initial UDP recovery while quality-driven reliable fallback uses TCP. Use HTTPS for a remotely hosted coordinator. Mesh refreshes its same-network peer snapshot every 30 seconds; single-peer tunnels also recheck member authorization every 30 seconds. New mesh members join without restarting, and removed peers are disconnected on the next successful refresh. If the local mesh device is revoked or its network is deleted, an authoritative `invalid_token`/`not_found` response immediately closes all mesh peers; transient coordinator errors keep established sessions alive. Snapshot timeouts and other transient failures leave existing peer sessions running. UDP quality degradation, reliable fallback, and cooled-down recovery to a healthy direct UDP path are implemented per peer in both mesh and single-peer tunnel modes. In mesh mode, quality degradation or transport failure on either direct QUIC/UDP or Relay/QUIC/UDP prepares a reliable candidate; the active path can then move to TLS/TCP or Relay/TLS. Direct QUIC/UDP ranks ahead of UDP Relay during recovery.
 

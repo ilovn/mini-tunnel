@@ -2,6 +2,8 @@
 
 A dependency-free static Chinese setup wizard. It can generate scripts offline or, when the Coordinator enables the exact site origin, create a network and one-use device invitations online. Run it locally with:
 
+For a complete self-hosted deployment path, including keeping a Relay private and the current Coordinator/Relay automation gap, see [`docs/self-hosting.md`](../docs/self-hosting.md).
+
 ```sh
 python3 -m http.server 4173 --directory site
 ```

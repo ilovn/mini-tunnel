@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-network_id=adc0a2c5-157b-48ea-8a2b-ae731a18fa58
-coordinator_url=https://mini-tunnel.szxiot.com
-relay_server=193.112.165.176:42001
-udp_relay_server=193.112.165.176:42003
-stun_server=111.206.174.2:3478
-instance=pilot
+network_id=
+coordinator_url=
+relay_server=
+udp_relay_server=
+stun_server=
+instance=peer
 invite_file=
 validate_only=false
 
 usage() {
   cat <<'EOF'
-Install one Linux peer into the Mini Tunnel pilot network.
+Install one Linux peer from an architecture-specific Mini Tunnel bundle.
 
 Usage:
-  deploy/quick-install-pilot.sh [--invite-token-file <0600-file>] \
+  deploy/quick-install-pilot.sh --network-id <uuid> --coordinator-url <https-url> \
+    [--relay-server <host:port>] [--udp-relay-server <host:port>] \
+    [--stun-server <host:port>] [--invite-token-file <0600-file>] \
     [--instance <name>] [--validate-only]
 
 Without --invite-token-file, the one-time invite is read without echo. The
@@ -28,6 +30,31 @@ die() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 while (($#)); do
   case "$1" in
+    --network-id)
+      (($# >= 2)) || die "--network-id needs a value"
+      network_id=$2
+      shift 2
+      ;;
+    --coordinator-url)
+      (($# >= 2)) || die "--coordinator-url needs a value"
+      coordinator_url=$2
+      shift 2
+      ;;
+    --relay-server)
+      (($# >= 2)) || die "--relay-server needs a value"
+      relay_server=$2
+      shift 2
+      ;;
+    --udp-relay-server)
+      (($# >= 2)) || die "--udp-relay-server needs a value"
+      udp_relay_server=$2
+      shift 2
+      ;;
+    --stun-server)
+      (($# >= 2)) || die "--stun-server needs a value"
+      stun_server=$2
+      shift 2
+      ;;
     --invite-token-file)
       (($# >= 2)) || die "--invite-token-file needs a value"
       invite_file=$2
@@ -51,6 +78,8 @@ while (($#)); do
 done
 
 [[ "$instance" =~ ^[a-zA-Z0-9_-]{1,48}$ ]] || die "invalid instance name"
+[[ "$network_id" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]] || die "a valid --network-id is required"
+[[ "$coordinator_url" == https://* ]] || die "a valid HTTPS --coordinator-url is required"
 script_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 bundle_root=$(cd -- "$script_dir/.." && pwd)
 installer="$script_dir/install-peer.sh"
@@ -86,10 +115,10 @@ install_args=(
   --coordinator-url "$coordinator_url"
   --invite-token-file "$invite_file"
   --instance "$instance"
-  --stun-server "$stun_server"
-  --relay-server "$relay_server"
-  --udp-relay-server "$udp_relay_server"
 )
+[[ -z "$stun_server" ]] || install_args+=(--stun-server "$stun_server")
+[[ -z "$relay_server" ]] || install_args+=(--relay-server "$relay_server")
+[[ -z "$udp_relay_server" ]] || install_args+=(--udp-relay-server "$udp_relay_server")
 if [[ "$validate_only" == true ]]; then
   install_args+=(--validate-only)
 fi
