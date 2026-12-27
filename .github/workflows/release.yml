@@ -5,6 +5,14 @@ on:
     tags:
       - 'v*'
   workflow_dispatch:
+    inputs:
+      macos_arm64_runner:
+        description: Runner for the Apple Silicon build
+        type: choice
+        options:
+          - macos-26
+          - macos-15-intel
+        default: macos-26
 
 permissions:
   contents: read
@@ -118,7 +126,7 @@ jobs:
           - runner: macos-15-intel
             target: x86_64-apple-darwin
             archive: mini-tunnel-macos-x86_64.tar.gz
-          - runner: macos-15
+          - runner: ${{ inputs.macos_arm64_runner || 'macos-26' }}
             target: aarch64-apple-darwin
             archive: mini-tunnel-macos-aarch64.tar.gz
           - runner: windows-2025
@@ -142,13 +150,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install stable Rust
-        run: rustup toolchain install stable --profile minimal
+        shell: bash
+        run: rustup toolchain install stable --profile minimal --target "$RUST_TARGET"
 
       - name: Build and package
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked --release --bin mini-tunnel --target "$RUST_TARGET"
+          cargo +stable build --locked --release --bin mini-tunnel --target "$RUST_TARGET"
           mkdir dist
           if [[ "$RUNNER_OS" == Windows ]]; then
             cp "target/$RUST_TARGET/release/mini-tunnel.exe" dist/mini-tunnel.exe
@@ -158,8 +167,12 @@ jobs:
             powershell -NoProfile -Command '$hash = (Get-FileHash -Algorithm SHA256 $env:ARCHIVE).Hash.ToLower(); [IO.File]::WriteAllText("$env:ARCHIVE.sha256", "$hash  $env:ARCHIVE`n", [Text.Encoding]::ASCII)'
           else
             install -m 0755 "target/$RUST_TARGET/release/mini-tunnel" dist/mini-tunnel
-            dist/mini-tunnel --version
-            dist/mini-tunnel --help >/dev/null
+            test "$(lipo -archs dist/mini-tunnel)" = "${RUST_TARGET%%-apple-darwin}"
+            vtool -show-build dist/mini-tunnel
+            if [[ "$(uname -m)" == "${RUST_TARGET%%-apple-darwin}" ]]; then
+              dist/mini-tunnel --version
+              dist/mini-tunnel --help >/dev/null
+            fi
             tar -C dist -czf "$ARCHIVE" mini-tunnel
             shasum -a 256 "$ARCHIVE" > "$ARCHIVE.sha256"
           fi
