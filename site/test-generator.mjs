@@ -49,7 +49,8 @@ assert.doesNotMatch(generateScript(base), /test-invite-secret/);
 const oneClickScript = generateScript({ ...base, inviteToken: "short-lived-secret" });
 assert.match(oneClickScript, /invite_token='short-lived-secret'/);
 assert.doesNotMatch(oneClickScript, /Paste one-use invite token/);
-assert.match(generateScript(base), /gh attestation verify --help/);
+assert.doesNotMatch(generateScript(base), /for command in git gh/);
+assert.doesNotMatch(generateScript(base), /gh attestation verify/);
 assert.match(generateScript(base), /'--platform' 'linux'/);
 assert.doesNotMatch(generateScript(base), /'--service-manager' 'pm2'/, "systemd remains the default");
 const pm2Script = generateScript({ ...base, serviceManager: "pm2" });
@@ -69,7 +70,7 @@ assert.equal(
   0,
 );
 const scriptPrefix = generateScript(base).split(
-  "\nfor command in git gh curl",
+  "\nfor command in git curl",
 )[0];
 const compatibilityProbe = `${scriptPrefix}\nprintf 'script-arg:%s\\n' "$1"\n`;
 const probeDir = await mkdtemp(join(tmpdir(), "mini-tunnel-sh-entry-"));
@@ -166,7 +167,10 @@ assert.ok(
     .enableDirectUdpFirewallRule,
 );
 assert.match(windowsScript, /Set-PrivateDirectoryAcl \$TempDir/);
-assert.match(windowsScript, /gh attestation verify/);
+assert.match(windowsScript, /Get-ApiJson "repos\/ilovn\/mini-tunnel\/releases\/tags/);
+assert.match(windowsScript, /if \(\$gh\)/);
+assert.match(windowsScript, /gh\.Source attestation verify/);
+assert.doesNotMatch(windowsScript, /if \(-not \(Get-Command gh/);
 assert.match(windowsScript, /windows-service-host --help/);
 assert.match(windowsScript, /does not contain the SCM service host yet/);
 assert.match(windowsScript, /New-Service/);

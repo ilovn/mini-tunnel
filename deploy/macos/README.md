@@ -4,14 +4,14 @@ The setup site can install the signed, prebuilt macOS peer for Intel and Apple S
 
 ## Requirements
 
-- macOS with Bash, Git, `curl`, Python 3, `tar`, and GitHub CLI (`gh`) with `gh attestation verify` support.
+- macOS with Bash, Git, `curl`, Python 3, and `tar`. GitHub CLI (`gh`) is optional; when installed with `gh attestation verify` support, it adds Sigstore provenance verification.
 - Administrator permission to install a system LaunchDaemon and create TUN interfaces.
 - An HTTPS Coordinator URL, network UUID, and a fresh one-use invite. The invite is requested at runtime and is not embedded in the generated script or LaunchDaemon plist.
 - For a private Coordinator CA, install its PEM file on the Mac first and enter its absolute path in the setup form.
 
 ## Install
 
-Use the setup site and choose **macOS · LaunchDaemon**. Download the generated script and inspect it before execution. It downloads the matching architecture archive from GitHub, verifies the checksum and Sigstore provenance, prompts for the invite with hidden input, enrolls the peer, and installs the LaunchDaemon. No Rust toolchain or target-side build is used.
+Use the setup site and choose **macOS · LaunchDaemon**. Download the generated script and inspect it before execution. It downloads the matching architecture archive from GitHub, verifies SHA-256 checksums, verifies Sigstore provenance if `gh` is installed, prompts for the invite with hidden input, enrolls the peer, and installs the LaunchDaemon. No Rust toolchain or target-side build is used.
 
 The equivalent command from a checkout is:
 

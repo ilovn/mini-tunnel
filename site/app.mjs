@@ -88,12 +88,12 @@ const updatePreview = () => {
       ? "下载 PowerShell 脚本，在管理员终端检查后运行。"
       : "下载到目标 Linux 服务器后按说明运行。";
   $("result-prerequisites").textContent = isMacOS
-    ? "运行前请检查脚本。目标 Mac 需安装 git、支持 attestation verify 的 GitHub CLI（gh）、curl、Python 3、tar 和 gzip，并需管理员权限。"
+    ? "目标 Mac 需安装 git、curl、Python 3、tar 和 gzip，并需管理员权限。GitHub CLI（gh）可选；安装后会额外验证 Sigstore 来源证明。"
     : isWindows
-      ? "需要管理员 PowerShell 5.1+、支持 attestation verify 的 GitHub CLI（gh），并能访问 GitHub API 与 Wintun 官方下载站。默认添加仅适用于 mini-tunnel.exe 的 UDP 入站规则；可取消上方选项或运行脚本时加 -DisableDirectUdpFirewallRule。"
+      ? "需要管理员 PowerShell 5.1+，并能访问 GitHub API 与 Wintun 官方下载站。GitHub CLI（gh）可选；安装后会额外验证 Sigstore 来源证明。默认添加仅适用于 mini-tunnel.exe 的 UDP 入站规则；可取消上方选项或运行脚本时加 -DisableDirectUdpFirewallRule。"
       : usesPm2
-        ? "运行前请检查脚本。目标 Linux 需安装 git、支持 attestation verify 的 GitHub CLI（gh）、curl、Python 3、tar、gzip、PM2、libcap 工具和 TUN；PM2 必须由部署用户安装并已配置开机恢复。"
-        : "运行前请检查脚本。目标 Linux 需安装 git、支持 attestation verify 的 GitHub CLI（gh）、curl、Python 3、tar 和 gzip，并启用 systemd 与 TUN。";
+        ? "目标 Linux 需安装 git、curl、Python 3、tar、gzip、PM2、libcap 工具和 TUN；PM2 必须由部署用户安装并已配置开机恢复。gh 可选，装有时会验证 Sigstore 来源证明。"
+        : "目标 Linux 需安装 git、curl、Python 3、tar 和 gzip，并启用 systemd 与 TUN。gh 可选；装有支持验签的版本时会验证 Sigstore 来源证明。";
   const documentation = $("platform-doc-link");
   documentation.href = isMacOS
     ? "https://github.com/ilovn/mini-tunnel/blob/main/deploy/macos/README.md"

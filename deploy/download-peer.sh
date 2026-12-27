@@ -22,9 +22,12 @@ services.
 
 For the CI artifact mode, set GITHUB_TOKEN because Actions artifact ZIP
 downloads require authentication. The token is read only from the environment
-and is never written to disk or output. A recent GitHub CLI (gh) with artifact
-attestation support is required to verify the archive's Sigstore provenance
-against the repository, workflow, source ref, and source commit before use.
+and is never written to disk or output. A recent GitHub CLI (gh) is used when
+available to verify the archive's Sigstore provenance against the repository,
+workflow, source ref, and source commit. Without gh, published releases are
+still checked against GitHub's API asset digest and SHA-256 sidecar; CI
+artifacts are checked against their inner SHA-256 sidecar and archive CRC, but
+their Sigstore provenance is not verified.
 
 For restricted networks, set MINI_TUNNEL_GITHUB_MIRROR_PREFIX to an HTTPS
 proxy prefix ending in /https://github.com/. GitHub API requests still use
@@ -115,9 +118,6 @@ command -v curl >/dev/null || die "curl is required"
 command -v python3 >/dev/null || die "python3 is required for safe archive handling"
 command -v tar >/dev/null || die "tar is required"
 command -v gzip >/dev/null || die "gzip is required"
-command -v gh >/dev/null || die "GitHub CLI (gh) is required to verify Sigstore provenance"
-gh attestation verify --help >/dev/null 2>&1 || die "GitHub CLI (gh) must support 'attestation verify'; upgrade gh and retry"
-
 case "$(uname -s)" in
   Linux|Darwin) ;;
   *) die "unsupported host operating system: $(uname -s)" ;;
@@ -516,8 +516,7 @@ if [[ -n "$release" ]]; then
   [[ "$actual_checksum" == "$archive_sha256" ]] || die "GitHub release digest does not match downloaded archive"
 fi
 
-printf 'Verifying GitHub Sigstore provenance...\n' >&2
-"$script_dir/verify-peer-attestation.sh" \
+"$script_dir/verify-peer-attestation-optional.sh" \
   "$archive_path" "$repository" "$attestation_workflow" \
   "$attestation_source_ref" "$head_sha"
 

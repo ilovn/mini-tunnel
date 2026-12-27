@@ -275,20 +275,14 @@ set -Eeuo pipefail
 # ${config.inviteToken ? "Contains a short-lived one-use invite credential; share privately." : "The one-use invite is requested at runtime and is not embedded."}
 # Source: ${config.coordinatorMode === "custom" ? "custom Coordinator" : "existing Coordinator"}
 
-for command in git gh curl python3 tar gzip; do
+for command in git curl python3 tar gzip; do
   command -v "$command" >/dev/null 2>&1 || {
     printf 'Missing prerequisite: %s\\n' "$command" >&2
-    printf 'Install Git, GitHub CLI (gh), curl, Python 3, tar, and gzip, then retry.\\n' >&2
+    printf 'Install Git, curl, Python 3, tar, and gzip, then retry.\\n' >&2
     exit 1
   }
 done
 ${platformPrerequisite}
-gh attestation verify --help >/dev/null 2>&1 || {
-  echo "GitHub CLI (gh) must support 'attestation verify'; upgrade gh and retry." >&2
-  exit 1
-}
-
-
 umask 077
 tmp_dir=$(mktemp -d "\${TMPDIR:-/tmp}/mini-tunnel-setup.XXXXXX")
 cleanup() { rm -rf -- "$tmp_dir"; }
@@ -327,11 +321,9 @@ set -Eeuo pipefail
 # The existing identity, joined network, LaunchDaemon settings, and logs are preserved.
 
 [[ "$(uname -s)" == Darwin ]] || { echo 'This upgrade requires macOS.' >&2; exit 1; }
-for command in git gh curl python3 tar gzip; do
+for command in git curl python3 tar gzip; do
   command -v "$command" >/dev/null 2>&1 || { printf 'Missing prerequisite: %s\\n' "$command" >&2; exit 1; }
 done
-gh attestation verify --help >/dev/null 2>&1 || { echo "GitHub CLI (gh) must support 'attestation verify'." >&2; exit 1; }
-
 umask 077
 tmp_dir=$(mktemp -d "\${TMPDIR:-/tmp}/mini-tunnel-upgrade.XXXXXX")
 cleanup() { rm -rf -- "$tmp_dir"; }
@@ -427,6 +419,10 @@ function Resolve-TagCommit([string]$Tag) {
 }
 
 function Assert-ReleaseArchive([string]$ArchivePath, [string]$ArchiveName, [string]$Tag, [string]$Commit) {
+  $release = Get-ApiJson "repos/ilovn/mini-tunnel/releases/tags/$([Uri]::EscapeDataString($Tag))"
+  $assets = @($release.assets | Where-Object { $_.name -eq $ArchiveName })
+  if ($assets.Count -ne 1 -or $assets[0].digest -notmatch '^sha256:[0-9a-fA-F]{64}$') { throw 'GitHub release API did not provide one valid archive digest.' }
+  $apiDigest = $assets[0].digest.Substring(7).ToLowerInvariant()
   $checksumUri = Get-GitHubUrl "ilovn/mini-tunnel/releases/download/$Tag/$ArchiveName.sha256"
   $checksum = (Invoke-WebRequest -UseBasicParsing -Uri $checksumUri -TimeoutSec 60).Content.Trim()
   $pattern = '^([0-9a-fA-F]{64})[ \\t]+\\*?' + [regex]::Escape($ArchiveName) + '$'
@@ -434,9 +430,20 @@ function Assert-ReleaseArchive([string]$ArchivePath, [string]$ArchiveName, [stri
   $expected = $Matches[1].ToLowerInvariant()
   $actual = (Get-FileHash -Algorithm SHA256 -LiteralPath $ArchivePath).Hash.ToLowerInvariant()
   if ($actual -ne $expected) { throw 'Release checksum does not match the downloaded archive.' }
-  $env:GH_PROMPT_DISABLED = '1'
-  & gh attestation verify $ArchivePath --repo ilovn/mini-tunnel --signer-workflow ilovn/mini-tunnel/.github/workflows/release.yml --source-ref "refs/tags/$Tag" --source-digest $Commit --deny-self-hosted-runners
-  if ($LASTEXITCODE -ne 0) { throw 'GitHub Sigstore provenance verification failed.' }
+  if ($actual -ne $apiDigest) { throw 'GitHub API release digest does not match the downloaded archive.' }
+  $gh = Get-Command gh -ErrorAction SilentlyContinue
+  if ($gh) {
+    & $gh.Source attestation verify --help *> $null
+    if ($LASTEXITCODE -eq 0) {
+      $env:GH_PROMPT_DISABLED = '1'
+      & $gh.Source attestation verify $ArchivePath --repo ilovn/mini-tunnel --signer-workflow ilovn/mini-tunnel/.github/workflows/release.yml --source-ref "refs/tags/$Tag" --source-digest $Commit --deny-self-hosted-runners
+      if ($LASTEXITCODE -ne 0) { throw 'GitHub Sigstore provenance verification failed.' }
+    } else {
+      Write-Warning "GitHub CLI lacks 'attestation verify'; SHA-256 checks passed but Sigstore provenance was not verified."
+    }
+  } else {
+    Write-Warning 'GitHub CLI is absent; SHA-256 checks passed but Sigstore provenance was not verified.'
+  }
 }
 
 function Get-TargetArchitecture {
@@ -564,9 +571,6 @@ if ($Uninstall) { Remove-PeerService; exit 0 }
 if ($RemoveState) { throw 'Use -RemoveState only with -Uninstall.' }
 Assert-Administrator
 if ($PSVersionTable.PSVersion.Major -lt 5) { throw 'PowerShell 5.1 or later is required.' }
-if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { throw 'Install GitHub CLI (gh) with attestation support, then retry.' }
-& gh attestation verify --help *> $null
-if ($LASTEXITCODE -ne 0) { throw "GitHub CLI must support 'gh attestation verify'." }
 if (Get-Service -Name $ServiceName -ErrorAction SilentlyContinue) { throw "Service already exists: $ServiceName. Use -Status, -Restart, or -Uninstall." }
 if (Test-Path -LiteralPath $InstallDir) { throw "Install directory already exists: $InstallDir. Inspect it before retrying." }
 

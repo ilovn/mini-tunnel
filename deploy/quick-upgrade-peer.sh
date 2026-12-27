@@ -16,7 +16,7 @@ Download options (choose exactly one source):
   --repo <owner/name>
 
 CI artifact mode requires GITHUB_TOKEN in the environment. The downloader
-verifies the artifact checksum and Sigstore provenance before installation.
+verifies the artifact checksums and, when GitHub CLI is present, Sigstore provenance.
 The previous binary is retained under /usr/local/lib/mini-tunnel/backups.
 EOF
 }

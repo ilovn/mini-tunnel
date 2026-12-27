@@ -8,13 +8,12 @@ This installer is **Beta**. The currently published `v0.3.0` Windows archives pr
 
 - Windows 10 or later, x64 or ARM64.
 - PowerShell 5.1 or later, launched as Administrator.
-- GitHub CLI (`gh`) with `gh attestation verify` support.
 - Access to the GitHub API, GitHub release downloads, and `www.wintun.net` (or provide the official archive with `-WintunArchivePath`).
 - An HTTPS Coordinator URL, a network UUID, and a fresh one-use invite.
 
 ## Install and operate
 
-Choose **Windows · Service Control Manager** in the setup site. Review the generated `.ps1` file, then run it from an elevated PowerShell window. The invite is requested as a hidden secure prompt; it is not saved in the generated script, SCM command line, or service configuration. Release checksum and GitHub provenance are verified before the executable is installed. Wintun 0.14.1 is pinned by SHA-256.
+Choose **Windows · Service Control Manager** in the setup site. Review the generated `.ps1` file, then run it from an elevated PowerShell window. The invite is requested as a hidden secure prompt; it is not saved in the generated script, SCM command line, or service configuration. The GitHub API release digest and release checksum are verified before the executable is installed; GitHub provenance is additionally verified if a compatible `gh` is installed. Wintun 0.14.1 is pinned by SHA-256.
 
 The installer creates one service per instance, starts it, and waits for its loopback status endpoint. Its service recovery policy restarts after failures with bounded delays. Service logs are written to `%ProgramData%\mini-tunnel\<instance>\service.log`. At service startup, a log larger than 5 MiB is moved to `service.log.1`, replacing the previous rotated file. Program files are under `%ProgramFiles%\mini-tunnel\<instance>`; private device identity and configuration are under `%ProgramData%\mini-tunnel\<instance>` and are restricted to SYSTEM and Administrators.
 
