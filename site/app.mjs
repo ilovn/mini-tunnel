@@ -71,6 +71,7 @@ const updatePreview = () => {
         : "需要 systemd 247+ 和 TUN 设备";
   $("windows-firewall-option").classList.toggle("hidden", !isWindows);
   $("online-generate-upgrade").classList.toggle("hidden", !isMacOS);
+  $("online-generate-uninstall").classList.toggle("hidden", !isMacOS);
   $("coordinatorCa").placeholder = isWindows
     ? "可选，例如 C:\\mini-tunnel\\coordinator-ca.pem"
     : "可选，例如 /etc/mini-tunnel/coordinator-ca.pem";
@@ -550,7 +551,21 @@ $("online-generate-upgrade").addEventListener("click", () => {
     $("result").dataset.type = "peer";
     $("result").dataset.action = "upgrade";
     $("result").querySelector(".result-title b").textContent = "macOS 覆盖升级脚本已生成";
-    $("result-platform-help").textContent = "升级现有实例的预编译二进制；保留设备身份和 LaunchDaemon 配置。";
+    $("result-platform-help").textContent = "仅升级现有实例的预编译二进制；Coordinator、网络 ID、Relay 参数、设备身份和 LaunchDaemon 配置均保留。要换网络，请先生成卸载脚本，再按新网络生成安装脚本。";
+    $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
+  } catch (error) {
+    $("online-setup-status").textContent = error.message;
+  }
+});
+$("online-generate-uninstall").addEventListener("click", () => {
+  try {
+    const script = generateScript({ ...config(), installAction: "uninstall" });
+    $("script-output").textContent = script;
+    $("result").classList.remove("hidden");
+    $("result").dataset.type = "peer";
+    $("result").dataset.action = "uninstall";
+    $("result").querySelector(".result-title b").textContent = "macOS 卸载脚本已生成";
+    $("result-platform-help").textContent = "默认移除 LaunchDaemon 和程序，保留设备身份与本地状态。若要彻底清理，请先在 Coordinator 撤销该设备，再运行脚本时加 --remove-state。";
     $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
   } catch (error) {
     $("online-setup-status").textContent = error.message;
@@ -654,7 +669,9 @@ $("download-button").addEventListener("click", () => {
   const anchor = document.createElement("a");
   anchor.href = url;
   const extension = !isServer && $("platform").value === "windows" ? "ps1" : "sh";
-  const actionPrefix = $("result").dataset.action === "upgrade" ? "upgrade-" : "";
+  const actionPrefix = $("result").dataset.action === "upgrade"
+    ? "upgrade-"
+    : $("result").dataset.action === "uninstall" ? "uninstall-" : "";
   anchor.download = isServer
     ? "mini-tunnel-server-install.sh"
     : `mini-tunnel-${actionPrefix}${$("platform").value}-${$("instance").value.trim()}.${extension}`;

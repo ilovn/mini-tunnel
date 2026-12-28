@@ -158,13 +158,17 @@ const macUpgradeScript = generateScript({
   versionMode: "latest",
 });
 assert.match(macUpgradeScript, /quick-upgrade-peer-macos\.sh/);
+const macUninstallScript = generateScript({ platform: "macos", installAction: "uninstall", instance: "office" });
+assert.match(macUninstallScript, /uninstall-peer-macos\.sh --instance 'office'/);
+assert.match(macUninstallScript, /--remove-state/);
+assert.match(macUninstallScript, /REMOVE-LOCAL-IDENTITY/);
 assert.match(deploymentCommit, /^[a-f0-9]{40}$/);
-for (const script of [generateScript(base), macUpgradeScript]) {
+for (const script of [generateScript(base), macUpgradeScript, macUninstallScript]) {
   assert.ok(script.includes(`deployment_commit='${deploymentCommit}'`));
   const fetch = script.indexOf('git fetch --quiet --no-tags --depth 1 "$repository_url" "$deployment_commit"');
   const verify = script.indexOf('git rev-parse --verify FETCH_HEAD');
   const checkout = script.indexOf('checkout --quiet --detach "$deployment_commit"');
-  const execute = script.indexOf("./deploy/quick-");
+  const execute = Math.max(script.indexOf("./deploy/quick-"), script.indexOf("./deploy/uninstall-"));
   assert.ok(fetch >= 0 && verify > fetch && checkout > verify && execute > checkout);
   assert.doesNotMatch(script, /git clone/);
 }
@@ -377,11 +381,14 @@ const appSource = await readFile(new URL("./app.mjs", import.meta.url), "utf8");
 assert.match(siteHtml, /id="reveal-admin-token"/);
 assert.match(siteHtml, /id="copy-admin-token"/);
 assert.match(siteHtml, /id="online-generate-upgrade"/);
+assert.match(siteHtml, /id="online-generate-uninstall"/);
 assert.match(siteHtml, /id="copy-network-id"/);
 assert.match(appSource, /navigator\.clipboard\.writeText\(token\)/);
 assert.match(appSource, /Coordinator 找不到这个网络/);
 assert.match(appSource, /input\.type = reveal \? "text" : "password"/);
 assert.match(appSource, /installAction: "upgrade"/);
+assert.match(appSource, /Coordinator、网络 ID、Relay 参数/);
+assert.match(appSource, /installAction: "uninstall"/);
 for (const archive of [
   "mini-tunnel-macos-x86_64.tar.gz",
   "mini-tunnel-macos-aarch64.tar.gz",

@@ -322,6 +322,8 @@ git -c core.hooksPath=/dev/null checkout --quiet --detach "$deployment_commit"
 export function generateScript(config) {
   if (config.platform === "macos" && config.installAction === "upgrade")
     return generateMacUpgradeScript(config);
+  if (config.platform === "macos" && config.installAction === "uninstall")
+    return generateMacUninstallScript(config);
   const errors = validateConfig(config);
   if (Object.keys(errors).length) throw new Error("请先修正配置项");
   if (config.platform === "windows") return generateWindowsScript(config);
@@ -411,6 +413,30 @@ fi
 ${checkoutDeploymentTools()}./deploy/quick-install-peer.sh \\
   '--platform' ${sh(platform)} \\
   ${shellArgs}
+`;
+}
+
+function generateMacUninstallScript(config) {
+  if (!INSTANCE.test(config.instance || "")) throw new Error("实例名仅允许字母、数字、下划线和短横线，最长 48 位");
+  return `#!/usr/bin/env bash
+set -Eeuo pipefail
+
+# Removes one mini-tunnel macOS LaunchDaemon. State is preserved by default.
+[[ "$(uname -s)" == Darwin ]] || { echo 'This uninstaller requires macOS.' >&2; exit 1; }
+remove_state=()
+if [[ $# -gt 0 ]]; then
+  [[ $# -eq 1 && "$1" == --remove-state ]] || { echo 'Usage: bash this-script.sh [--remove-state]' >&2; exit 2; }
+  echo 'WARNING: --remove-state deletes the local device identity. Revoke this device in the Coordinator before continuing.' >&2
+  read -r -p 'Type REMOVE-LOCAL-IDENTITY to continue: ' confirmation
+  [[ "$confirmation" == REMOVE-LOCAL-IDENTITY ]] || { echo 'Cancelled.' >&2; exit 1; }
+  remove_state=(--remove-state)
+fi
+umask 077
+tmp_dir=$(mktemp -d "\${TMPDIR:-/tmp}/mini-tunnel-uninstall.XXXXXX")
+cleanup() { rm -rf -- "$tmp_dir"; }
+trap cleanup EXIT
+repository_url=https://github.com/ilovn/mini-tunnel.git
+${checkoutDeploymentTools()}./deploy/uninstall-peer-macos.sh --instance ${sh(config.instance)} "\${remove_state[@]}"
 `;
 }
 
