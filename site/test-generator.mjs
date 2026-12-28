@@ -162,6 +162,7 @@ const macUninstallScript = generateScript({ platform: "macos", installAction: "u
 assert.match(macUninstallScript, /uninstall-peer-macos\.sh --instance 'office'/);
 assert.match(macUninstallScript, /--remove-state/);
 assert.match(macUninstallScript, /REMOVE-LOCAL-IDENTITY/);
+assert.doesNotMatch(macUninstallScript, /remove_state\[@\]/);
 assert.match(deploymentCommit, /^[a-f0-9]{40}$/);
 for (const script of [generateScript(base), macUpgradeScript, macUninstallScript]) {
   assert.ok(script.includes(`deployment_commit='${deploymentCommit}'`));

@@ -423,20 +423,24 @@ set -Eeuo pipefail
 
 # Removes one mini-tunnel macOS LaunchDaemon. State is preserved by default.
 [[ "$(uname -s)" == Darwin ]] || { echo 'This uninstaller requires macOS.' >&2; exit 1; }
-remove_state=()
+remove_state=false
 if [[ $# -gt 0 ]]; then
   [[ $# -eq 1 && "$1" == --remove-state ]] || { echo 'Usage: bash this-script.sh [--remove-state]' >&2; exit 2; }
   echo 'WARNING: --remove-state deletes the local device identity. Revoke this device in the Coordinator before continuing.' >&2
   read -r -p 'Type REMOVE-LOCAL-IDENTITY to continue: ' confirmation
   [[ "$confirmation" == REMOVE-LOCAL-IDENTITY ]] || { echo 'Cancelled.' >&2; exit 1; }
-  remove_state=(--remove-state)
+  remove_state=true
 fi
 umask 077
 tmp_dir=$(mktemp -d "\${TMPDIR:-/tmp}/mini-tunnel-uninstall.XXXXXX")
 cleanup() { rm -rf -- "$tmp_dir"; }
 trap cleanup EXIT
 repository_url=https://github.com/ilovn/mini-tunnel.git
-${checkoutDeploymentTools()}./deploy/uninstall-peer-macos.sh --instance ${sh(config.instance)} "\${remove_state[@]}"
+${checkoutDeploymentTools()}if [[ "$remove_state" == true ]]; then
+  ./deploy/uninstall-peer-macos.sh --instance ${sh(config.instance)} --remove-state
+else
+  ./deploy/uninstall-peer-macos.sh --instance ${sh(config.instance)}
+fi
 `;
 }
 
