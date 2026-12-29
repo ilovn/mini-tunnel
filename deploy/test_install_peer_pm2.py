@@ -62,6 +62,10 @@ class InstallPeerPm2Tests(unittest.TestCase):
     def test_pm2_installer_is_executable_for_quick_install_wrapper(self) -> None:
         self.assertTrue(os.access(INSTALLER, os.X_OK), "quick-install-peer.sh executes this installer directly")
 
+    def test_pm2_process_uses_persistent_working_directory(self) -> None:
+        installer = INSTALLER.read_text(encoding="utf-8")
+        self.assertIn('--cwd /usr/local/lib/mini-tunnel/pm2', installer)
+
     def test_accepts_existing_root_pm2_user_without_setcap_requirements(self) -> None:
         result = self.run_installer("--pm2-user", "root")
         self.assertEqual(result.returncode, 0, result.stderr)

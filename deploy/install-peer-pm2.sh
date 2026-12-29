@@ -223,7 +223,8 @@ pm2_run() {
   runuser -u "$pm2_user" -- env -i HOME="$pm2_home" USER="$pm2_user" LOGNAME="$pm2_user" \
     PATH="$pm2_path" PM2_HOME="$pm2_home/.pm2" "$pm2_bin" "$@"
 }
-pm2_run start "$runner_path" --name "$process_name" --interpreter /bin/bash --restart-delay 3000 --max-restarts 10
+pm2_run start "$runner_path" --name "$process_name" --interpreter /bin/bash \
+  --cwd /usr/local/lib/mini-tunnel/pm2 --restart-delay 3000 --max-restarts 10
 
 status_url="http://${status_listen}"
 ready=false
