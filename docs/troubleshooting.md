@@ -70,7 +70,7 @@ nc -vz -w 5 RELAY_HOST 42001
 
 For the public Coordinator, the default TCP Relay is `mini-tunnel.szxiot.com:42001`. Self-hosted deployments should set their own matching Relay endpoint. An empty Relay setting disables TCP Relay fallback. Relay payloads stay end-to-end encrypted; the Relay handles pairing metadata and encrypted traffic.
 
-## 5. Compare peer versions
+## 5. Compare peer versions when the other checks pass
 
 Run `--version` on both endpoints. For a macOS LaunchDaemon instance, use its installed binary path:
 
@@ -78,6 +78,8 @@ Run `--version` on both endpoints. For a macOS LaunchDaemon instance, use its in
 sudo /usr/local/libexec/mini-tunnel/INSTANCE/mini-tunnel --version
 ```
 
-Large version gaps can produce peer handshake failures such as `unexpected end of file`, while another newer peer in the same network may connect successfully. Upgrade the older endpoint using the generated macOS upgrade script. It reports installed and target versions, replaces only the binary, preserves network and Relay configuration, and rolls back the binary if the status health check fails.
+Product version differences do not automatically mean the peers need a synchronized upgrade. The current release has QUIC and TLS/TCP interoperability tests against the v0.3.0 wire contract; see the [protocol compatibility guide](protocol-compatibility.md) for the tested boundary. A version mismatch may still matter when a peer is outside that boundary or reports an explicit protocol negotiation error.
 
-After the upgrade, verify both versions, rerun peer status on each side, confirm the route uses the tunnel interface, then retry the application port.
+Before upgrading, verify that both peers use the same network and Coordinator, that the needed Relay endpoint is configured and reachable, and that the OS route selects the tunnel interface. Missing Relay configuration and a route through the physical gateway can look like a peer-version problem. If those checks pass and the versions are outside the tested boundary, upgrade the older endpoint and retest.
+
+After an upgrade, rerun peer status on each side, confirm the route uses the tunnel interface, then retry the application port.

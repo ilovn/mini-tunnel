@@ -3044,6 +3044,85 @@ pub fn default_identity_path() -> Option<PathBuf> {
 mod tests {
     use super::*;
 
+    fn encode_v0_3_0_single_frame(network_tag: [u8; 16], sequence: u64, payload: &[u8]) -> Vec<u8> {
+        let mut frame = Vec::with_capacity(25 + payload.len());
+        frame.push(1);
+        frame.extend_from_slice(&network_tag);
+        frame.extend_from_slice(&sequence.to_be_bytes());
+        frame.extend_from_slice(payload);
+        frame
+    }
+
+    fn decode_v0_3_0_single_frame(frame: &[u8], network_tag: [u8; 16]) -> Option<(u64, &[u8])> {
+        if frame.len() < 25 || frame[0] != 1 || frame[1..17] != network_tag {
+            return None;
+        }
+        Some((
+            u64::from_be_bytes(frame[17..25].try_into().ok()?),
+            &frame[25..],
+        ))
+    }
+
+    fn auth_bytes_v0_3_0(
+        network_id: &str,
+        client_id: &str,
+        server_id: &str,
+        client_nonce: &[u8; 32],
+        server_nonce: &[u8; 32],
+    ) -> Vec<u8> {
+        let mut bytes = b"mini-tunnel/quic-peer-auth/v1\0".to_vec();
+        for part in [
+            network_id.as_bytes(),
+            client_id.as_bytes(),
+            server_id.as_bytes(),
+            client_nonce,
+            server_nonce,
+        ] {
+            bytes.extend_from_slice(&(part.len() as u32).to_be_bytes());
+            bytes.extend_from_slice(part);
+        }
+        bytes
+    }
+
+    fn peer_client_config_v0_3_0(
+        expected_key: [u8; 32],
+    ) -> Result<quinn::ClientConfig, IdentityError> {
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let mut tls = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|error| IdentityError::Transport(error.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(PinnedPeerVerifier {
+                provider,
+                expected_key,
+            }))
+            .with_no_client_auth();
+        tls.alpn_protocols = vec![b"mini-tunnel-peer/2".to_vec()];
+        let mut config = quinn::ClientConfig::new(std::sync::Arc::new(
+            quinn::crypto::rustls::QuicClientConfig::try_from(tls)
+                .map_err(|error| IdentityError::Transport(error.to_string()))?,
+        ));
+        config.transport_config(std::sync::Arc::new(peer_transport_config()));
+        Ok(config)
+    }
+
+    fn peer_tcp_client_config_v0_3_0(
+        expected_key: [u8; 32],
+    ) -> Result<std::sync::Arc<rustls::ClientConfig>, IdentityError> {
+        let provider = std::sync::Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|error| IdentityError::Transport(error.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(std::sync::Arc::new(PinnedPeerVerifier {
+                provider,
+                expected_key,
+            }))
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"mini-tunnel-peer-tcp/1".to_vec()];
+        Ok(std::sync::Arc::new(config))
+    }
+
     #[test]
     fn explicit_state_directory_places_identity_in_root() {
         let root = Path::new("/var/lib/mini-tunnel");
@@ -4211,6 +4290,254 @@ mod tests {
         wrong_accept.abort();
         let _ = wrong_accept.await;
         endpoint_a.close(0_u32.into(), b"test complete");
+        fs::remove_dir_all(temp).expect("remove test identities");
+    }
+
+    #[tokio::test]
+    async fn current_peer_accepts_v0_3_0_authenticated_quic_wire_contract() {
+        async fn authenticate_as_v0_3_0(
+            connection: &Connection,
+            network_id: &str,
+            identity: &Identity,
+            server_id: &str,
+        ) {
+            // Frozen copy of v0.3.0's fixed-length authentication exchange. Do not replace
+            // this with client_authenticate: that would make the test follow current code.
+            let (mut send, mut recv) = connection.open_bi().await.expect("open auth stream");
+            let mut nonce = [0_u8; 32];
+            getrandom::fill(&mut nonce).expect("generate client nonce");
+            send.write_all(&identity.public_key())
+                .await
+                .expect("write client key");
+            send.write_all(&nonce).await.expect("write client nonce");
+            let mut server_nonce = [0_u8; 32];
+            recv.read_exact(&mut server_nonce)
+                .await
+                .expect("read server nonce");
+            let proof = auth_bytes_v0_3_0(
+                network_id,
+                &identity.device_id(),
+                server_id,
+                &nonce,
+                &server_nonce,
+            );
+            let signature = URL_SAFE_NO_PAD
+                .decode(identity.sign(&proof))
+                .expect("encode v0.3.0 client proof");
+            send.write_all(&signature)
+                .await
+                .expect("write client proof");
+            let mut accepted = [0_u8; 1];
+            recv.read_exact(&mut accepted)
+                .await
+                .expect("read server acceptance");
+            assert_eq!(accepted, [1]);
+        }
+
+        let temp = std::env::temp_dir().join(format!(
+            "mini-tunnel-v0-3-0-compat-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let legacy =
+            Identity::load_or_create_at(temp.join("legacy/device.key")).expect("legacy identity");
+        let current =
+            Identity::load_or_create_at(temp.join("current/device.key")).expect("current identity");
+        let legacy_endpoint =
+            peer_endpoint(&legacy, SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                .expect("v0.3.0-compatible endpoint");
+        let current_endpoint = peer_endpoint(
+            &current,
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+        )
+        .expect("current endpoint");
+        let network_id = "compat-v0.3.0";
+        let expected_legacy_id = legacy.device_id();
+        let expected_legacy_key = legacy.public_key();
+        let current_id = current.device_id();
+        let current_key = current.public_key();
+        let accepting_endpoint = current_endpoint.clone();
+        let accepting_identity = std::sync::Arc::new(current);
+        let accepting_network = network_id.to_owned();
+        let accepted = tokio::spawn(async move {
+            accept_peer(
+                &accepting_endpoint,
+                &accepting_network,
+                &accepting_identity,
+                &expected_legacy_id,
+                expected_legacy_key,
+            )
+            .await
+        });
+
+        let config = peer_client_config_v0_3_0(current_key).expect("legacy ALPN config");
+        let legacy_connection = legacy_endpoint
+            .connect_with(
+                config,
+                current_endpoint.local_addr().expect("current address"),
+                "mini-tunnel",
+            )
+            .expect("start v0.3.0-compatible connection")
+            .await
+            .expect("complete v0.3.0-compatible TLS handshake");
+        authenticate_as_v0_3_0(&legacy_connection, network_id, &legacy, &current_id).await;
+        let legacy_channel = new_channel(legacy_connection.clone(), network_id);
+        let current_channel = accepted.await.expect("accept task").expect("accept peer");
+
+        let hash = Sha256::digest(network_id.as_bytes());
+        let mut network_tag = [0_u8; 16];
+        network_tag.copy_from_slice(&hash[..16]);
+        legacy_connection
+            .send_datagram(
+                encode_v0_3_0_single_frame(network_tag, 0, b"v0.3.0 overlay packet").into(),
+            )
+            .expect("send v0.3.0 frame");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), current_channel.recv_packet())
+                .await
+                .expect("legacy packet timeout")
+                .expect("decode legacy packet"),
+            b"v0.3.0 overlay packet"
+        );
+
+        current_channel
+            .send_packet(b"current overlay packet")
+            .await
+            .expect("send current frame");
+        let response =
+            tokio::time::timeout(Duration::from_secs(1), legacy_connection.read_datagram())
+                .await
+                .expect("current packet timeout")
+                .expect("read current datagram");
+        let (_, decoded) = decode_v0_3_0_single_frame(&response, network_tag)
+            .expect("decode current frame as v0.3.0");
+        assert_eq!(decoded, b"current overlay packet");
+
+        legacy_channel.close_async().await;
+        current_channel.close_async().await;
+        legacy_endpoint.close(0_u32.into(), b"test complete");
+        current_endpoint.close(0_u32.into(), b"test complete");
+        fs::remove_dir_all(temp).expect("remove test identities");
+    }
+
+    #[tokio::test]
+    async fn current_peer_accepts_v0_3_0_authenticated_tcp_wire_contract() {
+        let temp = std::env::temp_dir().join(format!(
+            "mini-tunnel-v0-3-0-tcp-compat-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let legacy =
+            Identity::load_or_create_at(temp.join("legacy/device.key")).expect("legacy identity");
+        let current =
+            Identity::load_or_create_at(temp.join("current/device.key")).expect("current identity");
+        let network_id = "compat-v0.3.0-tcp";
+        let listener = peer_tcp_listener(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .expect("TCP listener");
+        let remote = listener.local_addr().expect("listener address");
+        let expected_legacy_id = legacy.device_id();
+        let expected_legacy_key = legacy.public_key();
+        let current_id = current.device_id();
+        let current_key = current.public_key();
+        let allowed = vec![(expected_legacy_id, expected_legacy_key)];
+        let accepting_identity = std::sync::Arc::new(current);
+        let accepting_network = network_id.to_owned();
+        let accepting = tokio::spawn(async move {
+            accept_tcp_peer_any(&listener, &accepting_network, &accepting_identity, &allowed).await
+        });
+
+        let socket = tokio::net::TcpStream::connect(remote)
+            .await
+            .expect("connect v0.3.0-compatible TCP socket");
+        let server_name = ServerName::try_from("mini-tunnel").expect("server name");
+        let connector = tokio_rustls::TlsConnector::from(
+            peer_tcp_client_config_v0_3_0(current_key).expect("legacy TCP ALPN config"),
+        );
+        let mut stream = connector
+            .connect(server_name, socket)
+            .await
+            .expect("complete v0.3.0-compatible TLS handshake");
+
+        // Frozen copy of v0.3.0's fixed-length TLS/TCP authentication exchange.
+        let mut nonce = [0_u8; 32];
+        getrandom::fill(&mut nonce).expect("generate legacy TCP nonce");
+        stream
+            .write_all(&legacy.public_key())
+            .await
+            .expect("write legacy TCP key");
+        stream
+            .write_all(&nonce)
+            .await
+            .expect("write legacy TCP nonce");
+        let mut server_nonce = [0_u8; 32];
+        stream
+            .read_exact(&mut server_nonce)
+            .await
+            .expect("read current TCP nonce");
+        let proof = auth_bytes_v0_3_0(
+            network_id,
+            &legacy.device_id(),
+            &current_id,
+            &nonce,
+            &server_nonce,
+        );
+        let signature = URL_SAFE_NO_PAD
+            .decode(legacy.sign(&proof))
+            .expect("encode legacy TCP proof");
+        stream
+            .write_all(&signature)
+            .await
+            .expect("write legacy TCP proof");
+        let mut accepted = [0_u8; 1];
+        stream
+            .read_exact(&mut accepted)
+            .await
+            .expect("read current TCP acceptance");
+        assert_eq!(accepted, [1]);
+
+        let current_channel = accepting
+            .await
+            .expect("accept task")
+            .expect("accept peer")
+            .1;
+        let hash = Sha256::digest(network_id.as_bytes());
+        let mut network_tag = [0_u8; 16];
+        network_tag.copy_from_slice(&hash[..16]);
+        let old_frame = encode_v0_3_0_single_frame(network_tag, 0, b"v0.3.0 TCP packet");
+        stream
+            .write_u32(old_frame.len() as u32)
+            .await
+            .expect("write legacy frame length");
+        stream
+            .write_all(&old_frame)
+            .await
+            .expect("write legacy frame");
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), current_channel.recv_packet())
+                .await
+                .expect("legacy TCP packet timeout")
+                .expect("decode legacy TCP packet"),
+            b"v0.3.0 TCP packet"
+        );
+
+        current_channel
+            .send_packet(b"current TCP packet")
+            .await
+            .expect("send current TCP frame");
+        let response_length = tokio::time::timeout(Duration::from_secs(1), stream.read_u32())
+            .await
+            .expect("current TCP frame timeout")
+            .expect("read current frame length") as usize;
+        assert!(response_length <= FRAME_HEADER_LEN + MAX_PACKET_PAYLOAD);
+        let mut response = vec![0_u8; response_length];
+        stream
+            .read_exact(&mut response)
+            .await
+            .expect("read current frame");
+        let (_, decoded) = decode_v0_3_0_single_frame(&response, network_tag)
+            .expect("decode current TCP frame as v0.3.0");
+        assert_eq!(decoded, b"current TCP packet");
+
+        current_channel.close_async().await;
         fs::remove_dir_all(temp).expect("remove test identities");
     }
 
