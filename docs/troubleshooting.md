@@ -83,3 +83,21 @@ Product version differences do not automatically mean the peers need a synchroni
 Before upgrading, verify that both peers use the same network and Coordinator, that the needed Relay endpoint is configured and reachable, and that the OS route selects the tunnel interface. Missing Relay configuration and a route through the physical gateway can look like a peer-version problem. If those checks pass and the versions are outside the tested boundary, upgrade the older endpoint and retest.
 
 After an upgrade, rerun peer status on each side, confirm the route uses the tunnel interface, then retry the application port.
+
+## Check an installed peer with `peer doctor`
+
+Run the PM2 check as the account that owns the PM2 daemon. For systemd, use
+`--manager systemd`. On macOS, use `--manager launchd`.
+
+```bash
+mini-tunnel peer doctor --manager pm2 --instance ai-2 \
+  --peer 10.1.2.1 --coordinator-url https://mini-tunnel.szxiot.com \
+  --relay-server mini-tunnel.szxiot.com:42001
+```
+
+Use `--url` if the local status port differs from 42003. The command checks
+the service process, status response, requested peer session and route,
+Coordinator health, and TCP reachability to the Relay. A reachable Relay
+port with no active session can still require pairing diagnostics in the
+peer logs. The route check identifies TUN interfaces by their usual names.
+Confirm end-to-end traffic with the actual application after an upgrade.

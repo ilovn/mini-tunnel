@@ -77,7 +77,7 @@ const updatePreview = () => {
         ? "需要 Linux、已安装并配置开机启动的 PM2、setcap/getcap 和 TUN 设备"
         : "需要 systemd 247+ 和 TUN 设备";
   $("windows-firewall-option").classList.toggle("hidden", !isWindows);
-  $("online-generate-upgrade").classList.toggle("hidden", !isMacOS);
+  $("online-generate-upgrade").classList.toggle("hidden", !isMacOS && !isLinux);
   $("online-generate-uninstall").classList.toggle("hidden", !isMacOS);
   $("relay-help").textContent = value.relayServer
     ? officialCoordinator
@@ -564,8 +564,8 @@ $("online-generate-upgrade").addEventListener("click", () => {
     $("result").classList.remove("hidden");
     $("result").dataset.type = "peer";
     $("result").dataset.action = "upgrade";
-    $("result").querySelector(".result-title b").textContent = "macOS 覆盖升级脚本已生成";
-    $("result-platform-help").textContent = "仅升级现有实例的预编译二进制；Coordinator、网络 ID、Relay 参数、设备身份和 LaunchDaemon 配置均保留。要换网络，请先生成卸载脚本，再按新网络生成安装脚本。";
+    $("result").querySelector(".result-title b").textContent = "节点升级脚本已生成";
+    $("result-platform-help").textContent = "仅升级现有实例的预编译二进制；Coordinator、网络 ID、Relay 参数、设备身份和服务配置均保留。";
     $("result").scrollIntoView({ behavior: "smooth", block: "nearest" });
   } catch (error) {
     $("online-setup-status").textContent = error.message;

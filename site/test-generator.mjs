@@ -156,6 +156,19 @@ const officialRelayScript = generateScript({
   relayServer: "mini-tunnel.szxiot.com:42001",
 });
 assert.match(officialRelayScript, /'--relay-server'[\s\\]+\s+'mini-tunnel\.szxiot\.com:42001'/);
+for (const manager of ["pm2", "systemd"]) {
+  const upgrade = generateScript({
+    ...base, platform: "ubuntu", serviceManager: manager, installAction: "upgrade",
+    versionMode: "release", release: "v0.3.6",
+  });
+  assert.match(upgrade, new RegExp(`quick-upgrade-peer\\.sh --manager '${manager}'`));
+  assert.doesNotMatch(upgrade, /invite-token|quick-install-peer/);
+  assert.equal(spawnSync("bash", ["-n"], { input: upgrade, encoding: "utf8" }).status, 0);
+}
+assert.throws(() => generateScript({
+  ...base, platform: "ubuntu", installAction: "upgrade", versionMode: "latest",
+}), /固定发布版本/);
+
 const macUpgradeScript = generateScript({
   platform: "macos",
   installAction: "upgrade",

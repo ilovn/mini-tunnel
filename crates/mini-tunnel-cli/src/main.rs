@@ -32,6 +32,7 @@ use mini_tunnel_protocol::{
 use serde::Deserialize;
 use uuid::Uuid;
 
+mod peer_doctor;
 #[cfg(windows)]
 mod windows_service_runtime;
 
@@ -437,6 +438,8 @@ enum PeerCommand {
         #[command(subcommand)]
         command: TunnelCommand,
     },
+    /// Diagnose an installed peer without changing its configuration.
+    Doctor(peer_doctor::DoctorArgs),
     /// Query the running tunnel process live peer status over loopback HTTP.
     Status {
         #[arg(long, default_value = "http://127.0.0.1:42003")]
@@ -2352,6 +2355,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     result?;
                 }
             },
+            PeerCommand::Doctor(args) => peer_doctor::run(args).await?,
             PeerCommand::Status { url } => {
                 let response = reqwest::get(format!("{}/status", url.trim_end_matches('/')))
                     .await?

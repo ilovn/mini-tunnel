@@ -320,8 +320,8 @@ git -c core.hooksPath=/dev/null checkout --quiet --detach "$deployment_commit"
 `;
 
 export function generateScript(config) {
-  if (config.platform === "macos" && config.installAction === "upgrade")
-    return generateMacUpgradeScript(config);
+  if (config.installAction === "upgrade")
+    return generateUpgradeScript(config);
   if (config.platform === "macos" && config.installAction === "uninstall")
     return generateMacUninstallScript(config);
   const errors = validateConfig(config);
@@ -444,7 +444,15 @@ fi
 `;
 }
 
-function generateMacUpgradeScript(config) {
+function generateUpgradeScript(config) {
+  const mac = config.platform === "macos";
+  if (!mac && !["ubuntu", "systemd"].includes(config.platform))
+    throw new Error("当前平台不支持生成升级脚本");
+  const manager = config.serviceManager || "systemd";
+  if (!mac && !["systemd", "pm2"].includes(manager)) throw new Error("请选择服务管理方式");
+  if (!mac && config.versionMode !== "release") throw new Error("Linux 升级需要选择固定发布版本");
+  const platform = mac ? "Darwin" : "Linux";
+  const entrypoint = mac ? "quick-upgrade-peer-macos.sh" : "quick-upgrade-peer.sh";
   if (!INSTANCE.test(config.instance || "")) throw new Error("实例名仅允许字母、数字、下划线和短横线，最长 48 位");
   if (!['auto', 'x86_64', 'aarch64'].includes(config.arch)) throw new Error("请选择支持的架构");
   if (!["latest", "release"].includes(config.versionMode)) throw new Error("请选择有效的升级版本");
@@ -455,10 +463,10 @@ function generateMacUpgradeScript(config) {
   return `#!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Upgrade one existing mini-tunnel macOS LaunchDaemon instance.
-# The existing identity, joined network, LaunchDaemon settings, and logs are preserved.
+# Upgrade one existing mini-tunnel peer instance.
+# The existing identity, joined network, service settings, and logs are preserved.
 
-[[ "$(uname -s)" == Darwin ]] || { echo 'This upgrade requires macOS.' >&2; exit 1; }
+[[ "$(uname -s)" == ${platform} ]] || { echo 'This upgrade requires ${platform}.' >&2; exit 1; }
 for command in git curl python3 tar gzip; do
   command -v "$command" >/dev/null 2>&1 || { printf 'Missing prerequisite: %s\\n' "$command" >&2; exit 1; }
 done
@@ -473,7 +481,7 @@ if [[ -n "$github_mirror_prefix" ]]; then
 else
   repository_url=https://github.com/ilovn/mini-tunnel.git
 fi
-${checkoutDeploymentTools()}./deploy/quick-upgrade-peer-macos.sh \\
+${checkoutDeploymentTools()}./deploy/${entrypoint}${mac ? "" : ` --manager ${sh(manager)}`} \\
   --release ${sh(release)} \\
   --arch ${sh(config.arch)} \\
   --repo 'ilovn/mini-tunnel' \\
