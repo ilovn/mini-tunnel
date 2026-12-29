@@ -54,8 +54,8 @@ binary="$binary_dir/mini-tunnel"
 unset GITHUB_TOKEN GH_TOKEN
 
 if [[ ${EUID:-$(id -u)} -eq 0 ]]; then
-  python3 "$script_dir/upgrade_peer_macos.py" --binary "$binary" --instance "$instance"
+  PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/upgrade_peer_macos.py" --binary "$binary" --instance "$instance"
 else
   command -v sudo >/dev/null || die "sudo is required to upgrade the LaunchDaemon"
-  sudo python3 "$script_dir/upgrade_peer_macos.py" --binary "$binary" --instance "$instance"
+  sudo env PYTHONDONTWRITEBYTECODE=1 python3 "$script_dir/upgrade_peer_macos.py" --binary "$binary" --instance "$instance"
 fi

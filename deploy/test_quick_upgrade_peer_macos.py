@@ -45,6 +45,7 @@ args = sys.argv[1:]
 binary = pathlib.Path(args[args.index('--binary') + 1])
 assert binary.read_text(encoding='ascii') == 'verified-prebuilt'
 assert 'GITHUB_TOKEN' not in os.environ and 'GH_TOKEN' not in os.environ
+assert os.environ.get('PYTHONDONTWRITEBYTECODE') == '1'
 pathlib.Path({str(self.upgrade_log)!r}).write_text(json.dumps(args))
 """,
             encoding="utf-8",
