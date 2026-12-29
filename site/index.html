@@ -111,7 +111,7 @@
                   value="https://mini-tunnel.szxiot.com"
                   placeholder="https://coordinator.example.com"
                   required /><small id="coordinator-help"
-                  >填写管理员提供的 Coordinator 地址。</small
+                  >填写管理员提供的 Coordinator 地址。官方节点使用 mini-tunnel.szxiot.com。</small
                 ><span class="error" data-error="coordinatorUrl"></span
               ></label>
               <label class="field full"
@@ -303,8 +303,9 @@
                     ><span>TCP 中继地址</span
                     ><input
                       id="relayServer"
-                      placeholder="可选，例如 relay.example.com:42001" /><small
-                      >用于可靠 TCP/TLS 回退</small
+                      value="mini-tunnel.szxiot.com:42001"
+                      placeholder="可选，例如 relay.example.com:42001" /><small id="relay-help"
+                      >官方 Coordinator 默认使用 mini-tunnel.szxiot.com:42001；自建 Coordinator 请填自有 Relay。清空会禁用 TCP Relay 回退。</small
                     ><span class="error" data-error="relayServer"></span
                   ></label>
                   <label class="field"
@@ -566,6 +567,7 @@
           rel="noreferrer"
           >阅读部署文档 ↗</a
         >
+        <a href="https://github.com/ilovn/mini-tunnel/blob/main/docs/troubleshooting.md" target="_blank" rel="noreferrer">连接排障指南 ↗</a>
       </section>
     </main>
     <footer>

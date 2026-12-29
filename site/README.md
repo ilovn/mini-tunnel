@@ -20,4 +20,6 @@ For online setup, configure the Coordinator environment variable `MINI_TUNNEL_SE
 
 The macOS service installer is documented in [`../deploy/macos/README.md`](../deploy/macos/README.md). macOS binaries are not Apple-notarized. The Windows SCM installer is Beta and requires elevated PowerShell; see [`../deploy/windows/README.md`](../deploy/windows/README.md).
 
+The wizard pre-fills the official TCP Relay for the official Coordinator. Self-hosted deployments should replace it with a Relay sharing their Coordinator's ticket key. For route, Relay, service-port, and peer-version checks, see [`../docs/troubleshooting.md`](../docs/troubleshooting.md).
+
 Run generator checks with `node site/test-generator.mjs`.

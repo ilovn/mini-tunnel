@@ -58,6 +58,13 @@ const updatePreview = () => {
   const isWindows = value.platform === "windows";
   const isLinux = value.platform === "ubuntu" || value.platform === "systemd";
   const usesPm2 = isLinux && value.serviceManager === "pm2";
+  const officialCoordinator = (() => {
+    try {
+      return new URL(value.coordinatorUrl).origin === "https://mini-tunnel.szxiot.com";
+    } catch {
+      return false;
+    }
+  })();
   $("service-manager-field").classList.toggle("hidden", !isLinux);
   $("service-manager-help").textContent = usesPm2
     ? "使用当前部署用户已有的 PM2 daemon；需提前配置开机恢复。root daemon 直接使用 root 权限；非 root 用户需要 CAP_NET_ADMIN 文件能力。"
@@ -72,6 +79,13 @@ const updatePreview = () => {
   $("windows-firewall-option").classList.toggle("hidden", !isWindows);
   $("online-generate-upgrade").classList.toggle("hidden", !isMacOS);
   $("online-generate-uninstall").classList.toggle("hidden", !isMacOS);
+  $("relay-help").textContent = value.relayServer
+    ? officialCoordinator
+      ? `官方 TCP Relay 已配置为 ${value.relayServer}，UDP 不可用时可回退到 TLS。`
+      : `已配置 Relay ${value.relayServer}；请确认它与此 Coordinator 共用 Relay ticket key。`
+    : officialCoordinator
+      ? "未配置 Relay；UDP 被阻断或 NAT 无法直连时，对端将无法建连。官方 Relay：mini-tunnel.szxiot.com:42001。"
+      : "未配置 Relay；UDP 被阻断或 NAT 无法直连时，对端将无法建连。自建 Coordinator 请填同一部署的 Relay 地址。";
   $("coordinatorCa").placeholder = isWindows
     ? "可选，例如 C:\\mini-tunnel\\coordinator-ca.pem"
     : "可选，例如 /etc/mini-tunnel/coordinator-ca.pem";

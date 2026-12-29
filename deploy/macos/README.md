@@ -70,4 +70,6 @@ deploy/quick-upgrade-peer-macos.sh --release latest --arch auto --instance offic
 
 To select a fixed published version, pass its exact tag instead of `latest`. Backups are retained under `/usr/local/libexec/mini-tunnel/backups/office/`.
 
+If a peer is missing or offline, compare `mini-tunnel --version` on both endpoints, then check that the route to the other overlay IP uses the mini-tunnel `utun` interface. A ping can use the regular network route when the peer route is absent. See the cross-platform [tunnel troubleshooting guide](../../docs/troubleshooting.md) for route, Relay, version, and port checks.
+
 The installer still refuses to replace an existing service during a **new install**; use the upgrade path for an installed instance. The Windows SCM installer is currently Beta and requires a Windows release containing the new service-host command; it is not Authenticode-signed. See [`deploy/windows/README.md`](../windows/README.md).

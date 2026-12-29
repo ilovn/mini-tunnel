@@ -202,8 +202,16 @@ def _preflight(config: MacUpgradeConfig, runner: Runner) -> tuple[str, SemanticV
     return status_url, candidate, installed, already_current
 
 
-def upgrade(config: MacUpgradeConfig, runner: Runner = _run, probe: Probe = _http_probe, sleep: Callable[[float], None] = time.sleep) -> Path | None:
-    status_url, candidate_version, _, already_current = _preflight(config, runner)
+def upgrade(
+    config: MacUpgradeConfig,
+    runner: Runner = _run,
+    probe: Probe = _http_probe,
+    sleep: Callable[[float], None] = time.sleep,
+    on_versions: Callable[[SemanticVersion, SemanticVersion], None] | None = None,
+) -> Path | None:
+    status_url, candidate_version, installed_version, already_current = _preflight(config, runner)
+    if on_versions is not None:
+        on_versions(installed_version, candidate_version)
     if already_current:
         return None
     lock_path = config.state_dir / ".upgrade.lock"
@@ -293,8 +301,11 @@ def main() -> int:
         plist_path=Path(f"/Library/LaunchDaemons/net.ilovn.mini-tunnel.{args.instance}.plist"),
         state_dir=Path(f"/var/db/mini-tunnel/{args.instance}"),
     )
+    def report_versions(installed: SemanticVersion, candidate: SemanticVersion) -> None:
+        print(f"Peer {args.instance} version: {installed.value} -> {candidate.value}")
+
     try:
-        backup = upgrade(config)
+        backup = upgrade(config, on_versions=report_versions)
     except (UpgradeError, OSError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1

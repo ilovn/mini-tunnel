@@ -101,7 +101,18 @@ class MacUpgradeTests(unittest.TestCase):
         self.temp.cleanup()
 
     def test_upgrade_replaces_only_binary_and_keeps_backup_state_and_plist(self) -> None:
-        backup = upgrade(self.config, self.runner, probe=lambda _url: True, sleep=lambda _delay: None)
+        versions: list[tuple[str, str]] = []
+        backup = upgrade(
+            self.config,
+            self.runner,
+            probe=lambda _url: True,
+            sleep=lambda _delay: None,
+            on_versions=lambda installed, candidate: versions.append((installed.value, candidate.value)),
+        )
+        self.assertEqual(versions, [(
+            "0.3.0+run.100.commit." + "a" * 40,
+            "0.3.1+run.101.commit." + "b" * 40,
+        )])
         self.assertEqual(self.target.read_text(encoding="ascii"), "new-binary")
         self.assertEqual(backup.read_text(encoding="ascii"), "old-binary")
         self.assertEqual((self.state_dir / "device.key").read_text(encoding="ascii"), "identity")

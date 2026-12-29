@@ -150,6 +150,12 @@ assert.match(
 );
 const macos = { ...base, platform: "macos", arch: "auto" };
 assert.deepEqual(validateConfig(macos), {});
+const officialRelayScript = generateScript({
+  ...macos,
+  coordinatorUrl: "https://mini-tunnel.szxiot.com",
+  relayServer: "mini-tunnel.szxiot.com:42001",
+});
+assert.match(officialRelayScript, /'--relay-server'[\s\\]+\s+'mini-tunnel\.szxiot\.com:42001'/);
 const macUpgradeScript = generateScript({
   platform: "macos",
   installAction: "upgrade",
@@ -383,6 +389,8 @@ assert.match(siteHtml, /id="reveal-admin-token"/);
 assert.match(siteHtml, /id="copy-admin-token"/);
 assert.match(siteHtml, /id="online-generate-upgrade"/);
 assert.match(siteHtml, /id="online-generate-uninstall"/);
+assert.match(siteHtml, /id="relayServer"[\s\S]*?value="mini-tunnel\.szxiot\.com:42001"/);
+assert.match(siteHtml, /docs\/troubleshooting\.md/);
 assert.match(siteHtml, /id="copy-network-id"/);
 assert.match(appSource, /navigator\.clipboard\.writeText\(token\)/);
 assert.match(appSource, /Coordinator 找不到这个网络/);
@@ -390,6 +398,7 @@ assert.match(appSource, /input\.type = reveal \? "text" : "password"/);
 assert.match(appSource, /installAction: "upgrade"/);
 assert.match(appSource, /Coordinator、网络 ID、Relay 参数/);
 assert.match(appSource, /installAction: "uninstall"/);
+assert.match(appSource, /UDP 被阻断或 NAT 无法直连时/);
 for (const archive of [
   "mini-tunnel-macos-x86_64.tar.gz",
   "mini-tunnel-macos-aarch64.tar.gz",
