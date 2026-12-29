@@ -4,7 +4,7 @@ set -Eeuo pipefail
 usage() {
   cat <<'EOF'
 Download and verify one release artifact, then upgrade one or all installed Linux
-systemd peer instances. Batch mode replaces the shared binary once and validates
+peer instances. Use --manager pm2 with --instance for a PM2 peer. Batch mode replaces the shared binary once and validates
 instances serially, with rollback if any instance fails.
 
 Usage:
@@ -33,6 +33,7 @@ download_args=()
 upgrade_args=()
 instance=
 all_instances=0
+manager=systemd
 dry_run=0
 health_timeout=120
 source_count=0
@@ -61,6 +62,13 @@ while (($#)); do
       [[ "$1" != --health-timeout ]] || health_timeout=$2
       shift 2
       ;;
+    --manager)
+      (($# >= 2)) || die "$1 needs a value"
+      manager=$2
+      [[ "$manager" == systemd || "$manager" == pm2 ]] || die "invalid peer manager"
+      upgrade_args+=("$1" "$2")
+      shift 2
+      ;;
     --all-instances)
       all_instances=1
       upgrade_args+=(--all-instances)
@@ -81,6 +89,7 @@ while (($#)); do
 done
 
 if (( all_instances )); then
+  [[ "$manager" == systemd ]] || die "PM2 upgrades require --instance"
   [[ -z "$instance" ]] || die "choose either --instance or --all-instances"
 else
   [[ -n "$instance" ]] || die "--instance or --all-instances is required"

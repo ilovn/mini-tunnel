@@ -8,15 +8,17 @@ import fcntl
 import hashlib
 import json
 import os
+import pwd
 import re
 import shutil
+import shlex
 import signal
 import stat
 import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Sequence
@@ -43,13 +45,22 @@ class UpgradeConfig:
     poll_interval_seconds: float = 1.0
     require_root_ownership: bool = True
 
+    pm2_command: tuple[str, ...] = ()
+    pm2_user: str = "mini-tunnel"
+
+    def restart_command(self) -> list[str]:
+        if self.pm2_command:
+            return [*self.pm2_command, "restart", f"mini-tunnel-peer-{self.instance}"]
+        return ["systemctl", "restart", self.service]
+
     @property
     def service(self) -> str:
         return f"mini-tunnel-peer@{self.instance}.service"
 
     @property
     def service_config(self) -> Path:
-        return self.config_dir / f"peer-{self.instance}.env"
+        prefix = "peer-pm2" if self.pm2_command else "peer"
+        return self.config_dir / f"{prefix}-{self.instance}.env"
 
 
 Runner = Callable[..., subprocess.CompletedProcess]
@@ -182,6 +193,53 @@ def _read_status_url(path: Path) -> str:
     raise UpgradeError("peer status listener must be a loopback host and port")
 
 
+def _pm2_config(config: UpgradeConfig) -> UpgradeConfig:
+    _validate_instance(config.instance)
+    path = config.config_dir / f"peer-pm2-{config.instance}.env"
+    metadata = path.lstat()
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_mode & 0o022:
+        raise UpgradeError("PM2 configuration must be a root-owned regular file")
+    values = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        key, _, value = line.partition("=")
+        if key in {"PM2_USER", "PM2_BIN", "PM2_PATH"}:
+            parts = shlex.split(value)
+            if len(parts) != 1:
+                raise UpgradeError(f"invalid PM2 setting: {key}")
+            values[key] = parts[0]
+    try:
+        user = values["PM2_USER"]
+        home = pwd.getpwnam(user).pw_dir
+        binary = values["PM2_BIN"]
+        search_path = values["PM2_PATH"]
+    except KeyError as error:
+        raise UpgradeError(f"missing PM2 account or setting: {error}") from error
+    if not Path(binary).is_absolute():
+        raise UpgradeError("PM2 CLI path must be absolute")
+    command = (
+        "runuser", "-u", user, "--", "env", "-i", f"HOME={home}",
+        f"USER={user}", f"LOGNAME={user}", f"PATH={search_path}",
+        f"PM2_HOME={home}/.pm2", binary,
+    )
+    return replace(config, pm2_command=command, pm2_user=user,
+                   binary_path=Path("/opt/mini-tunnel/pm2") / config.instance / "mini-tunnel")
+
+
+def _active(config: UpgradeConfig, runner: Runner) -> bool:
+    if not config.pm2_command:
+        return runner(["systemctl", "is-active", "--quiet", config.service], timeout=5.0).returncode == 0
+    result = runner(
+        [*config.pm2_command, "pid", f"mini-tunnel-peer-{config.instance}"], timeout=5.0
+    )
+    pid = result.stdout.strip()
+    if result.returncode or not re.fullmatch(r"[1-9][0-9]*", pid):
+        return False
+    try:
+        return os.path.samestat(Path(f"/proc/{pid}/exe").stat(), config.binary_path.stat())
+    except OSError:
+        return False
+
+
 def _preflight(config: UpgradeConfig, runner: Runner) -> tuple[str, os.stat_result]:
     _validate_instance(config.instance)
     if not 0 < config.health_timeout_seconds <= 300 or config.poll_interval_seconds <= 0:
@@ -210,8 +268,12 @@ def _preflight(config: UpgradeConfig, runner: Runner) -> tuple[str, os.stat_resu
     if (config.require_root_ownership and config_stat.st_uid != 0) or config_stat.st_mode & 0o022:
         raise UpgradeError("peer instance config must be root-owned and not group/world-writable")
     _read_status_url(service_config)
-    _checked(runner, ["systemctl", "is-active", "--quiet", config.service])
-    _checked(runner, ["runuser", "-u", "mini-tunnel", "--", str(source), "--help"])
+    if config.pm2_command:
+        if not _active(config, runner):
+            raise UpgradeError("PM2 peer is not running the installed binary")
+    else:
+        _checked(runner, ["systemctl", "is-active", "--quiet", config.service])
+    _checked(runner, ["runuser", "-u", config.pm2_user, "--", str(source), "--help"])
     candidate_version = _read_binary_version(source, runner, label="candidate")
     installed_version = _read_binary_version(target, runner, label="installed")
     version_order = _compare_semver(candidate_version, installed_version)
@@ -257,13 +319,16 @@ def _copy_fsynced(source: Path, destination: Path, mode: int, uid: int, gid: int
     os.chown(destination, uid, gid)
 
 
-def _atomic_install(source: Path, target: Path, original: os.stat_result) -> None:
+def _atomic_install(source: Path, target: Path, original: os.stat_result, *,
+                    capability_runner: Runner | None = None) -> None:
     descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.upgrade-", dir=target.parent)
     os.close(descriptor)
     temporary = Path(temporary_name)
     temporary.unlink()
     try:
         _copy_fsynced(source, temporary, original.st_mode, original.st_uid, original.st_gid)
+        if capability_runner is not None:
+            _checked(capability_runner, ["setcap", "cap_net_admin+ep", str(temporary)])
         os.replace(temporary, target)
         directory_fd = os.open(target.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
         try:
@@ -285,15 +350,14 @@ def _wait_healthy(
     deadline = monotonic() + config.health_timeout_seconds
     last_error = "service has not become healthy"
     while monotonic() < deadline:
-        active = runner(["systemctl", "is-active", "--quiet", config.service], timeout=5.0)
-        if active.returncode == 0:
+        if _active(config, runner):
             try:
                 result = _checked(
                     runner,
                     [
                         "runuser",
                         "-u",
-                        "mini-tunnel",
+                        config.pm2_user,
                         "--",
                         str(config.binary_path),
                         "peer",
@@ -412,26 +476,15 @@ def upgrade(
             raise UpgradeError(f"peer instance is not installed: missing {config.service_config}")
         other_configs = sorted(
             path.name for path in config.config_dir.glob("peer-*.env")
-            if path != config.service_config
+            if path != config.service_config and not path.name.startswith("peer-pm2-")
         )
-        if other_configs:
+        if other_configs and not config.pm2_command:
             raise UpgradeError(
                 "cannot upgrade one instance while other instances share the installed binary: "
                 + ", ".join(other_configs)
             )
         candidate = _stage_candidate(config)
-        staged_config = UpgradeConfig(
-            instance=config.instance,
-            binary=candidate,
-            binary_path=config.binary_path,
-            config_dir=config.config_dir,
-            backup_dir=config.backup_dir,
-            staging_dir=config.staging_dir,
-            lock_dir=config.lock_dir,
-            health_timeout_seconds=config.health_timeout_seconds,
-            poll_interval_seconds=config.poll_interval_seconds,
-            require_root_ownership=config.require_root_ownership,
-        )
+        staged_config = replace(config, binary=candidate)
         try:
             return _upgrade_locked(staged_config, runner, monotonic=monotonic, sleep=sleep)
         finally:
@@ -672,11 +725,13 @@ def _upgrade_locked(
 
     for signum in (signal.SIGINT, signal.SIGTERM):
         old_handlers[signum] = signal.signal(signum, interrupted)
+    install_options = ({"capability_runner": runner}
+                       if config.pm2_command and config.pm2_user != "root" else {})
     replaced = False
     try:
-        _atomic_install(config.binary, config.binary_path, original)
+        _atomic_install(config.binary, config.binary_path, original, **install_options)
         replaced = True
-        _checked(runner, ["systemctl", "restart", config.service], timeout=60.0)
+        _checked(runner, config.restart_command(), timeout=60.0)
         _wait_healthy(config, status_url, runner, monotonic=monotonic, sleep=sleep)
         candidate_backup.unlink(missing_ok=True)
         return backup
@@ -690,8 +745,8 @@ def _upgrade_locked(
                 candidate_backup.unlink(missing_ok=True)
                 raise
         try:
-            _atomic_install(backup, config.binary_path, original)
-            _checked(runner, ["systemctl", "restart", config.service], timeout=60.0)
+            _atomic_install(backup, config.binary_path, original, **install_options)
+            _checked(runner, config.restart_command(), timeout=60.0)
             _wait_healthy(config, status_url, runner, monotonic=monotonic, sleep=sleep)
             candidate_backup.unlink(missing_ok=True)
         except BaseException as rollback_error:
@@ -712,6 +767,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--instance", help="one existing systemd peer instance name")
     target.add_argument("--all-instances", action="store_true", help="upgrade all active systemd peer instances sharing the binary")
+    parser.add_argument("--manager", choices=("systemd", "pm2"), default="systemd")
     parser.add_argument("--dry-run", action="store_true", help="list batch targets and actions without downloading or changing files")
     parser.add_argument("--health-timeout", type=float, default=120.0, help="seconds to wait for loopback status (default: 120)")
     return parser.parse_args(argv)
@@ -719,6 +775,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.manager == "pm2" and not args.instance:
+        print("error: PM2 upgrades require --instance", file=sys.stderr)
+        return 2
     if args.dry_run and not args.all_instances:
         print("error: --dry-run requires --all-instances", file=sys.stderr)
         return 2
@@ -749,6 +808,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("Any failure would restore the previous binary and restart touched instances.")
         return 0
     try:
+        if args.manager == "pm2":
+            config = _pm2_config(config)
         if args.all_instances:
             instances, backup = upgrade_all(config)
         else:

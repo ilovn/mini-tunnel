@@ -7,6 +7,7 @@ import signal
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -129,6 +130,31 @@ class UpgradePeerTests(unittest.TestCase):
 
     def run_upgrade(self) -> Path:
         return upgrade(self.config, self.runner, sleep=lambda _delay: None)
+
+    def test_pm2_rollback_restores_binary_and_network_config(self) -> None:
+        pm2_env = self.config_dir / "peer-pm2-office.env"
+        original_env = self.env_file.read_bytes()
+        pm2_env.write_bytes(original_env)
+        config = replace(self.config, pm2_command=("pm2",), pm2_user="testpeer")
+        self.fail_new_health = True
+        capability_targets = []
+
+        def runner(command: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+            if command == ["pm2", "restart", "mini-tunnel-peer-office"]:
+                self.restarts += 1
+                return subprocess.CompletedProcess(command, 0, "", "")
+            if command[:2] == ["setcap", "cap_net_admin+ep"]:
+                capability_targets.append(Path(command[2]).read_text(encoding="ascii"))
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return self.runner(command, timeout=timeout)
+
+        with patch.object(upgrade_peer, "_active", return_value=True):
+            with self.assertRaisesRegex(UpgradeError, "was rolled back"):
+                upgrade(config, runner, sleep=lambda _delay: None)
+        self.assertEqual(self.target.read_text(encoding="ascii"), "old-binary")
+        self.assertEqual(pm2_env.read_bytes(), original_env)
+        self.assertEqual(capability_targets, ["new-binary", "old-binary"])
+        self.assertEqual(self.restarts, 2)
 
     def add_batch_instance(self, instance: str) -> None:
         config = self.config_dir / f"peer-{instance}.env"

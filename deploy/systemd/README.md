@@ -343,3 +343,15 @@ On Unix, the services treat systemd's default `SIGTERM` and `Ctrl+C` as graceful
 For a peer, use the rollback-safe [quick upgrade procedure](#upgrade-an-installed-peer). It changes only the selected peer executable and preserves its identity and membership state.
 
 Coordinator and Relay upgrades remain a separate manual operation. Keep the previous binary and a backup of `/var/lib/mini-tunnel/coordinator-state.json` before replacing the executable. Install a new binary atomically, run `systemctl restart` for the changed service, and inspect `systemctl status` and its journal. To roll back, restore the prior binary and, only if the new version migrated state, restore the matching state backup while the Coordinator is stopped. The current JSON state is versioned but does not have an automated downgrade migration.
+
+### Upgrade an existing PM2 peer
+
+```bash
+deploy/quick-upgrade-peer.sh --manager pm2 --instance office --release vX.Y.Z
+```
+
+Use a fixed release tag and start with a running PM2 peer. The upgrader uses the
+saved PM2 account, replaces the instance binary, and preserves network settings
+and identity. It restores the previous binary if the restarted peer fails its
+local status check. Non-root PM2 peers retain the binary's network administration
+capability. Verify overlay traffic separately after the upgrade.
