@@ -57,3 +57,17 @@ and rollback acceptance.
   from the corrected commit has different provenance at the same SemVer.
   The version guard requires a controlled rollback before installing that
   release on the pilot instance.
+
+## Tagged build verification
+
+- The Linux x86_64 staging artifact from release run
+  [52571594464](https://github.com/ilovn/mini-tunnel/actions/runs/52571594464)
+  passed its checksum and Sigstore verification for `refs/tags/v0.3.6`
+  at `0e6157f3915ae7a84f1c55949e00fe230736373c`.
+- Restored the saved 0.3.5 binary on `ai-2`, waited for local health,
+  and used the corrected PM2 upgrader to install the tagged build.
+  The configuration checksum still matched the original.
+- After the session to `10.1.2.1` converged, the HTTP probe from
+  `10.1.2.3` returned 200. `peer doctor` confirmed the PM2 process,
+  the `tun2` route and online Relay/TLS sessions. The PM2 process list
+  was saved and the temporary HTTP listener was removed.
