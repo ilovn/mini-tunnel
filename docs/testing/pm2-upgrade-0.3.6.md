@@ -34,3 +34,26 @@ reported a running process, a responding local status endpoint, an online
 session to `10.1.2.3`, its route over `utun6`, Coordinator health, and TCP
 reachability to the Relay. These checks do not replace the Linux upgrade
 and rollback acceptance.
+
+## Field results
+
+- The Linux x86_64 job for CI run [52567098219](https://github.com/ilovn/mini-tunnel/actions/runs/52567098219)
+  succeeded. The archive checksum and GitHub attestation were verified against
+  source commit `24781e18104432e7292fcf6252723b5f5f8322d5`.
+- The first preflight stopped because version checks used the systemd account
+  on a PM2 host. The installed binary was untouched. The corrected upgrader
+  uses the recorded service account for both version checks.
+- With the corrected script, `ai-2` upgraded from `0.3.5` to the verified
+  `0.3.6` CI build. The configuration checksum was unchanged. The original
+  binary was retained by the upgrader.
+- The HTTP probe from `10.1.2.3` to `10.1.2.1:18080` returned 200 both
+  after upgrade and after an explicit PM2 restart. After restart, the overlay
+  IP was temporarily unavailable during initialization, then returned on
+  `tun2`. The temporary listener was removed.
+- A separate PM2 daemon and native test executables exercised a forced health
+  failure on the same host. The upgrader restored the original executable
+  byte for byte and PM2 ran it again. This test did not join a network.
+- The pilot binary predates the deployment script correction. A release built
+  from the corrected commit has different provenance at the same SemVer.
+  The version guard requires a controlled rollback before installing that
+  release on the pilot instance.

@@ -147,10 +147,10 @@ def _source_commit(version: SemanticVersion) -> str | None:
     return None
 
 
-def _read_binary_version(path: Path, runner: Runner, *, label: str) -> SemanticVersion:
+def _read_binary_version(path: Path, runner: Runner, *, label: str, user: str) -> SemanticVersion:
     result = _checked(
         runner,
-        ["runuser", "-u", "mini-tunnel", "--", str(path), "--version"],
+        ["runuser", "-u", user, "--", str(path), "--version"],
         timeout=5.0,
     )
     try:
@@ -274,8 +274,8 @@ def _preflight(config: UpgradeConfig, runner: Runner) -> tuple[str, os.stat_resu
     else:
         _checked(runner, ["systemctl", "is-active", "--quiet", config.service])
     _checked(runner, ["runuser", "-u", config.pm2_user, "--", str(source), "--help"])
-    candidate_version = _read_binary_version(source, runner, label="candidate")
-    installed_version = _read_binary_version(target, runner, label="installed")
+    candidate_version = _read_binary_version(source, runner, label="candidate", user=config.pm2_user)
+    installed_version = _read_binary_version(target, runner, label="installed", user=config.pm2_user)
     version_order = _compare_semver(candidate_version, installed_version)
     if version_order < 0:
         raise UpgradeError(

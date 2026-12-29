@@ -140,6 +140,8 @@ class UpgradePeerTests(unittest.TestCase):
         capability_targets = []
 
         def runner(command: list[str], *, timeout: float) -> subprocess.CompletedProcess[str]:
+            if command[-1:] == ["--version"]:
+                self.assertEqual(command[:4], ["runuser", "-u", "testpeer", "--"])
             if command == ["pm2", "restart", "mini-tunnel-peer-office"]:
                 self.restarts += 1
                 return subprocess.CompletedProcess(command, 0, "", "")
