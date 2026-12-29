@@ -44,9 +44,10 @@ if os.environ.get("FAIL_DOWNLOAD") == "1":
             f"""#!{sys.executable}
 import json, os, pathlib, sys
 args = sys.argv[1:]
-binary = pathlib.Path(args[args.index("--binary") + 1])
-assert binary.read_text(encoding="ascii") == "prebuilt"
 assert "GITHUB_TOKEN" not in os.environ and "GH_TOKEN" not in os.environ
+if "--dry-run" not in args:
+    binary = pathlib.Path(args[args.index("--binary") + 1])
+    assert binary.read_text(encoding="ascii") == "prebuilt"
 pathlib.Path(os.environ["UPGRADE_LOG"]).write_text(json.dumps(args))
 """,
             encoding="utf-8",
@@ -109,6 +110,27 @@ pathlib.Path(os.environ["UPGRADE_LOG"]).write_text(json.dumps(args))
         self.assertEqual(result.returncode, 23)
         self.assertFalse(self.upgrade_log.exists())
         self.assertNotIn("secret-token-must-not-be-printed", result.stdout + result.stderr)
+
+    def test_batch_mode_downloads_once_and_invokes_batch_helper(self) -> None:
+        result = self.run_script(
+            "--repo", "ilovn/mini-tunnel", "--release", "v1.2.3", "--all-instances",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        download_args = json.loads(self.download_log.read_text(encoding="utf-8"))
+        self.assertEqual(download_args[2:], ["--repo", "ilovn/mini-tunnel", "--release", "v1.2.3"])
+        upgrade_args = json.loads(self.upgrade_log.read_text(encoding="utf-8"))[1:]
+        self.assertIn("--all-instances", upgrade_args)
+        self.assertNotIn("--instance", upgrade_args)
+
+    def test_batch_dry_run_skips_download_and_reports_exact_upgrade_helper_args(self) -> None:
+        result = self.run_script(
+            "--repo", "ilovn/mini-tunnel", "--release", "v1.2.3", "--all-instances", "--dry-run",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.download_log.exists())
+        upgrade_args = json.loads(self.upgrade_log.read_text(encoding="utf-8"))[1:]
+        self.assertEqual(upgrade_args, ["--all-instances", "--dry-run", "--health-timeout", "120"])
+        self.assertIn("Dry run for source --release v1.2.3", result.stdout)
 
     def test_requires_existing_instance_name_and_rejects_binary_override(self) -> None:
         missing = self.run_script("--instance", "office")

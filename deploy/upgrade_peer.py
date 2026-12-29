@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Atomically upgrade one installed systemd peer and roll back on failed health checks."""
+"""Safely upgrade one or all active systemd peers and roll back on failed health checks."""
 
 from __future__ import annotations
 
@@ -440,6 +440,221 @@ def upgrade(
         os.close(descriptor)
 
 
+def active_instances(config_dir: Path, runner: Runner = _run) -> list[tuple[str, str]]:
+    """Return active systemd peer instances and their validated loopback status URLs."""
+    if config_dir.is_symlink() or not config_dir.is_dir():
+        raise UpgradeError("peer config directory must be a real directory")
+    result = _checked(
+        runner,
+        [
+            "systemctl",
+            "list-units",
+            "--type=service",
+            "--state=active",
+            "--no-legend",
+            "--plain",
+            "--no-pager",
+            "mini-tunnel-peer@*.service",
+        ],
+    )
+    instances: set[str] = set()
+    for line in result.stdout.splitlines():
+        unit = line.split(maxsplit=1)[0] if line.split() else ""
+        match = re.fullmatch(r"mini-tunnel-peer@([A-Za-z0-9_-]{1,48})\.service", unit)
+        if match:
+            instances.add(match.group(1))
+    if not instances:
+        raise UpgradeError("no active mini-tunnel-peer systemd instances were found")
+
+    targets: list[tuple[str, str]] = []
+    for instance in sorted(instances):
+        config_path = config_dir / f"peer-{instance}.env"
+        if config_path.is_symlink() or not config_path.is_file():
+            raise UpgradeError(f"active peer instance {instance} has no safe config file")
+        targets.append((instance, _read_status_url(config_path)))
+    return targets
+
+
+def dry_run_all(config: UpgradeConfig, runner: Runner = _run) -> list[tuple[str, str]]:
+    """Inspect the exact active systemd target set without staging or mutating files."""
+    if config.lock_dir.is_symlink():
+        raise UpgradeError("upgrade lock directory must not be a symlink")
+    lock_path = config.lock_dir / "peer-install-upgrade.lock"
+    if lock_path.is_symlink():
+        raise UpgradeError("upgrade lock must not be a symlink")
+    if lock_path.exists():
+        descriptor = os.open(lock_path, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            try:
+                fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                raise UpgradeError("another upgrade or install is running on this host") from error
+        finally:
+            os.close(descriptor)
+    targets = active_instances(config.config_dir, runner)
+    for instance, _status_url in targets:
+        _checked(runner, ["systemctl", "is-active", "--quiet", f"mini-tunnel-peer@{instance}.service"])
+    return targets
+
+
+def upgrade_all(
+    config: UpgradeConfig,
+    runner: Runner = _run,
+    *,
+    monotonic: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+) -> tuple[list[str], Path]:
+    """Replace the shared peer binary once, then restart active instances serially."""
+    if not 0 < config.health_timeout_seconds <= 300 or config.poll_interval_seconds <= 0:
+        raise UpgradeError("health timeout must be between 0 and 300 seconds")
+    if config.lock_dir.is_symlink():
+        raise UpgradeError("upgrade lock directory must not be a symlink")
+    config.lock_dir.mkdir(mode=0o755, parents=True, exist_ok=True)
+    lock_dir_stat = os.stat(config.lock_dir, follow_symlinks=False)
+    if (config.require_root_ownership and lock_dir_stat.st_uid != 0) or lock_dir_stat.st_mode & 0o022:
+        raise UpgradeError("upgrade lock directory must be root-owned and not group/world-writable")
+    lock_path = config.lock_dir / "peer-install-upgrade.lock"
+    descriptor = os.open(
+        lock_path,
+        os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    candidate: Path | None = None
+    try:
+        lock_stat = os.fstat(descriptor)
+        if config.require_root_ownership and lock_stat.st_uid != 0:
+            raise UpgradeError("upgrade lock must be root-owned")
+        os.fchmod(descriptor, 0o600)
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise UpgradeError("another upgrade or install is running on this host") from error
+
+        targets = active_instances(config.config_dir, runner)
+        per_instance: list[tuple[UpgradeConfig, str]] = []
+        for instance, status_url in targets:
+            per_instance_config = UpgradeConfig(
+                instance=instance,
+                binary=config.binary,
+                binary_path=config.binary_path,
+                config_dir=config.config_dir,
+                backup_dir=config.backup_dir,
+                staging_dir=config.staging_dir,
+                lock_dir=config.lock_dir,
+                health_timeout_seconds=config.health_timeout_seconds,
+                poll_interval_seconds=config.poll_interval_seconds,
+                require_root_ownership=config.require_root_ownership,
+            )
+            per_instance.append((per_instance_config, status_url))
+
+        candidate = _stage_candidate(per_instance[0][0])
+        staged_configs = [
+            (
+                UpgradeConfig(
+                    instance=instance_config.instance,
+                    binary=candidate,
+                    binary_path=instance_config.binary_path,
+                    config_dir=instance_config.config_dir,
+                    backup_dir=instance_config.backup_dir,
+                    staging_dir=instance_config.staging_dir,
+                    lock_dir=instance_config.lock_dir,
+                    health_timeout_seconds=instance_config.health_timeout_seconds,
+                    poll_interval_seconds=instance_config.poll_interval_seconds,
+                    require_root_ownership=instance_config.require_root_ownership,
+                ),
+                status_url,
+            )
+            for instance_config, status_url in per_instance
+        ]
+        original: os.stat_result | None = None
+        for staged_config, expected_status_url in staged_configs:
+            status_url, current_stat = _preflight(staged_config, runner)
+            if status_url != expected_status_url:
+                raise UpgradeError(f"status config changed during preflight for {staged_config.instance}")
+            if original is None:
+                original = current_stat
+            elif (current_stat.st_dev, current_stat.st_ino) != (original.st_dev, original.st_ino):
+                raise UpgradeError("peer instances do not share one installed binary")
+        assert original is not None
+        backup, candidate_backup = _backup_current(staged_configs[0][0], original)
+        original_digest = _sha256(config.binary_path)
+        touched: list[tuple[UpgradeConfig, str]] = []
+        old_handlers: dict[int, object] = {}
+
+        def interrupted(signum: int, _frame: object) -> None:
+            raise UpgradeInterrupted(f"received signal {signum}")
+
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            old_handlers[signum] = signal.signal(signum, interrupted)
+        replaced = False
+        try:
+            _atomic_install(candidate, config.binary_path, original)
+            replaced = True
+            for staged_config, status_url in staged_configs:
+                touched.append((staged_config, status_url))
+                _checked(
+                    runner,
+                    ["systemctl", "restart", staged_config.service],
+                    timeout=60.0,
+                )
+                _wait_healthy(
+                    staged_config,
+                    status_url,
+                    runner,
+                    monotonic=monotonic,
+                    sleep=sleep,
+                )
+            candidate_backup.unlink(missing_ok=True)
+            return [instance_config.instance for instance_config, _ in staged_configs], backup
+        except BaseException as error:
+            if not replaced:
+                try:
+                    replaced = _sha256(config.binary_path) != original_digest
+                except OSError:
+                    replaced = True
+            if not replaced:
+                candidate_backup.unlink(missing_ok=True)
+                raise
+            try:
+                _atomic_install(backup, config.binary_path, original)
+                rollback_errors: list[str] = []
+                for staged_config, status_url in touched:
+                    try:
+                        _checked(
+                            runner,
+                            ["systemctl", "restart", staged_config.service],
+                            timeout=60.0,
+                        )
+                        _wait_healthy(
+                            staged_config,
+                            status_url,
+                            runner,
+                            monotonic=monotonic,
+                            sleep=sleep,
+                        )
+                    except BaseException as rollback_error:
+                        rollback_errors.append(f"{staged_config.instance}: {rollback_error}")
+                if rollback_errors:
+                    raise UpgradeError("; ".join(rollback_errors))
+                candidate_backup.unlink(missing_ok=True)
+            except BaseException as rollback_error:
+                raise UpgradeError(
+                    f"batch upgrade failed ({error}); automatic rollback also failed ({rollback_error}); "
+                    f"old binary backup retained at {backup}, candidate retained at {candidate_backup}, "
+                    f"and active file at {config.binary_path} must be inspected"
+                ) from error
+            raise UpgradeError(
+                f"batch upgrade failed and was rolled back to the previous binary ({backup}): {error}"
+            ) from error
+        finally:
+            for signum, handler in old_handlers.items():
+                signal.signal(signum, handler)
+    finally:
+        if candidate is not None:
+            candidate.unlink(missing_ok=True)
+        os.close(descriptor)
+
+
 def _upgrade_locked(
     config: UpgradeConfig,
     runner: Runner,
@@ -493,28 +708,59 @@ def _upgrade_locked(
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--binary", required=True, type=Path, help="prebuilt candidate already verified by deploy/download-peer.sh")
-    parser.add_argument("--instance", required=True, help="existing systemd peer instance name")
+    parser.add_argument("--binary", type=Path, help="prebuilt candidate already verified by deploy/download-peer.sh")
+    target = parser.add_mutually_exclusive_group()
+    target.add_argument("--instance", help="one existing systemd peer instance name")
+    target.add_argument("--all-instances", action="store_true", help="upgrade all active systemd peer instances sharing the binary")
+    parser.add_argument("--dry-run", action="store_true", help="list batch targets and actions without downloading or changing files")
     parser.add_argument("--health-timeout", type=float, default=120.0, help="seconds to wait for loopback status (default: 120)")
     return parser.parse_args(argv)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.dry_run and not args.all_instances:
+        print("error: --dry-run requires --all-instances", file=sys.stderr)
+        return 2
+    if not args.dry_run and args.binary is None:
+        print("error: --binary is required unless --dry-run is used", file=sys.stderr)
+        return 2
+    if not args.dry_run and not args.all_instances and args.instance is None:
+        print("error: provide --instance or --all-instances", file=sys.stderr)
+        return 2
     if os.geteuid() != 0:
         print("error: run as root, for example with sudo", file=sys.stderr)
         return 2
     config = UpgradeConfig(
-        instance=args.instance,
-        binary=args.binary,
+        instance=args.instance or "batch",
+        binary=args.binary or Path("/dev/null"),
         health_timeout_seconds=args.health_timeout,
     )
+    if args.dry_run:
+        try:
+            targets = dry_run_all(config)
+        except (UpgradeError, OSError, subprocess.TimeoutExpired) as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 1
+        print(f"Dry run: shared binary {config.binary_path} would be replaced once.")
+        print("Instances would be restarted and health-checked serially:")
+        for instance, status_url in targets:
+            print(f"  {instance}: {status_url}")
+        print("Any failure would restore the previous binary and restart touched instances.")
+        return 0
     try:
-        backup = upgrade(config)
+        if args.all_instances:
+            instances, backup = upgrade_all(config)
+        else:
+            instances = [config.instance]
+            backup = upgrade(config)
     except (UpgradeError, OSError, subprocess.TimeoutExpired) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
-    print(f"upgrade successful; previous binary retained at {backup}")
+    print(
+        f"upgrade successful for {', '.join(instances)}; "
+        f"previous binary retained at {backup}"
+    )
     return 0
 
 

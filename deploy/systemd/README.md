@@ -66,6 +66,15 @@ Uninstall the single process and its installed program/configuration with `sudo 
 
 Linux peer instances share the installed binary and systemd template. Adding an instance requires the same binary and template, and the single-instance upgrade command refuses to replace the shared binary when multiple instances are configured.
 
+To upgrade all active systemd peer instances on one host, use batch mode. It downloads and verifies the selected release once, stages one copy, replaces the shared binary once, then restarts and health-checks the active instances serially. Dry run lists the exact target units and status URLs without downloading or changing files:
+
+```sh
+deploy/quick-upgrade-peer.sh --release vX.Y.Z --arch auto --all-instances --dry-run
+deploy/quick-upgrade-peer.sh --release vX.Y.Z --arch auto --all-instances
+```
+
+If an instance fails its restart or local status check, batch mode restores the old shared binary and restarts every instance it already touched. Successful prior instances may briefly reconnect during rollback. This health check confirms local service readiness, not remote peer connectivity. Only active `mini-tunnel-peer@*.service` units are selected; PM2 instances and inactive systemd units are not restarted.
+
 Use `deploy/quick-upgrade-peer.sh` for an existing active instance. It requires one explicit source (`--release`, `--commit`, or `--run-id`) so an upgrade cannot silently select a stale `latest` release. The downloader verifies checksums and verifies Sigstore provenance when GitHub CLI (`gh`) is available; no Rust toolchain or target-side compilation is used. For a CI artifact, provide a short-lived read-only Actions token through the environment:
 
 ```sh
