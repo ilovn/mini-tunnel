@@ -611,6 +611,12 @@ enum TunnelCommand {
         /// Install and clean up /32 IPv4 and /128 IPv6 routes for every authenticated peer.
         #[arg(long)]
         manage_route: bool,
+        /// Route an IPv4 LAN prefix through a mesh gateway (CIDR=peer-overlay-IP@device-ID).
+        #[arg(long, env = "MINI_TUNNEL_SUBNET_ROUTES", value_delimiter = ',')]
+        subnet_route: Vec<mini_tunnel_agent::subnet::SubnetRule>,
+        /// Permit an overlay client to reach an IPv4 LAN prefix (CIDR=peer-overlay-IP@device-ID).
+        #[arg(long, env = "MINI_TUNNEL_SUBNET_EXPORTS", value_delimiter = ',')]
+        subnet_allow: Vec<mini_tunnel_agent::subnet::SubnetRule>,
         #[arg(
             long,
             env = "MINI_TUNNEL_COORDINATOR_URL",
@@ -1682,6 +1688,8 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     prefix_len,
                     mtu,
                     manage_route,
+                    subnet_route,
+                    subnet_allow,
                     coordinator_url,
                 } => {
                     let relay_endpoints = RelayEndpoints {
@@ -1693,6 +1701,18 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     let identity = mini_tunnel_agent::Identity::load_or_create()?;
                     let (local_ipv4, prefix_len) =
                         resolve_tun_parameters(&network_id, &identity, local_ipv4, prefix_len)?;
+                    if !cfg!(target_os = "linux")
+                        && (!subnet_route.is_empty() || !subnet_allow.is_empty())
+                    {
+                        return Err("IPv4 subnet routes and exports currently require Linux".into());
+                    }
+                    let subnet = mini_tunnel_agent::subnet::SubnetPolicy::new(
+                        local_ipv4,
+                        prefix_len,
+                        subnet_route,
+                        subnet_allow,
+                    )?;
+                    let subnet_peer_pins = subnet.peer_pins()?;
                     let tcp_listener = match tcp_bind {
                         Some(address) => Some(mini_tunnel_agent::peer_tcp_listener(address).await?),
                         None => None,
@@ -1710,7 +1730,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                     if let Some(listener) = &tcp_listener {
                         println!("TCP fallback listening on {}", listener.local_addr()?);
                     }
-                    let peers = discover_peers(&coordinator_url, &network_id, &identity).await?;
+                    let mut peers =
+                        discover_peers(&coordinator_url, &network_id, &identity).await?;
+                    apply_subnet_peer_pins(&mut peers, &subnet_peer_pins);
                     let local_device_id = identity.device_id();
                     let identity = std::sync::Arc::new(identity);
                     let mut attempts = tokio::task::JoinSet::new();
@@ -2275,7 +2297,9 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                             "No mesh peers are connected yet; waiting for membership updates."
                         );
                     }
-                    let tun = create_tun(&network_id, local_ipv4, prefix_len, mtu)?;
+                    let mut tun = create_tun(&network_id, local_ipv4, prefix_len, mtu)?;
+                    install_mesh_subnet_routes(&tun, &subnet).await?;
+                    tun.set_subnet_policy(subnet);
                     endpoint.exclude_tun_interface(&tun)?;
                     let initially_connected = connected
                         .iter()
@@ -2335,6 +2359,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                         registry,
                         updates_tx: mesh_updates_tx,
                         initial_peers: initially_connected,
+                        subnet_peer_pins,
                         relay_standby,
                     });
                     let result = run_peer_mesh(
@@ -4866,6 +4891,22 @@ async fn stop_mesh_after_membership_revocation(
     true
 }
 
+fn apply_subnet_peer_pins(
+    peers: &mut Vec<PeerInfo>,
+    pins: &std::collections::HashMap<Ipv4Addr, String>,
+) {
+    if pins.is_empty() {
+        return;
+    }
+    peers.retain(|peer| {
+        peer.assigned_ipv4
+            .parse::<Ipv4Addr>()
+            .ok()
+            .and_then(|address| pins.get(&address))
+            .is_none_or(|expected| expected == &peer.device_id)
+    });
+}
+
 struct MeshMembershipRefresh {
     coordinator_url: String,
     network_id: String,
@@ -4877,6 +4918,7 @@ struct MeshMembershipRefresh {
     registry: AcceptedPeerRegistry,
     updates_tx: tokio::sync::mpsc::Sender<mini_tunnel_agent::tunnel::MeshPeerUpdate>,
     initial_peers: Vec<PeerInfo>,
+    subnet_peer_pins: std::collections::HashMap<Ipv4Addr, String>,
     relay_standby: bool,
 }
 
@@ -4899,6 +4941,7 @@ fn spawn_mesh_membership_refresh_with_period(
         registry,
         updates_tx,
         initial_peers,
+        subnet_peer_pins,
         relay_standby,
     } = config;
     tokio::spawn(async move {
@@ -4922,7 +4965,10 @@ fn spawn_mesh_membership_refresh_with_period(
             )
             .await;
             let peers = match discovered {
-                Ok(Ok(peers)) => peers,
+                Ok(Ok(mut peers)) => {
+                    apply_subnet_peer_pins(&mut peers, &subnet_peer_pins);
+                    peers
+                }
                 Ok(Err(error)) => {
                     if let Some(api_error) = error.downcast_ref::<CoordinatorApiError>()
                         && stop_mesh_after_membership_revocation(
@@ -5896,6 +5942,87 @@ async fn request_peer_relay_ticket(
     )
     .await
     .map_err(|error| mini_tunnel_agent::IdentityError::Transport(error.to_string()))
+}
+
+async fn install_mesh_subnet_routes(
+    tun: &mini_tunnel_agent::tun_device::TunDevice,
+    policy: &mini_tunnel_agent::subnet::SubnetPolicy,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    if policy.routes().is_empty() {
+        return Ok(());
+    }
+    let interface = tun.name()?;
+    let local = tun.local_ipv4().to_string();
+    let run_ip = |args: Vec<String>| async move {
+        let output = tokio::time::timeout(
+            Duration::from_secs(5),
+            tokio::process::Command::new("ip")
+                .args(args)
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await??;
+        if !output.status.success() {
+            return Err::<Vec<u8>, Box<dyn std::error::Error + Send + Sync>>(
+                format!(
+                    "ip route failed: {}",
+                    String::from_utf8_lossy(&output.stderr).trim()
+                )
+                .into(),
+            );
+        }
+        Ok(output.stdout)
+    };
+    #[derive(Deserialize)]
+    struct ExistingRoute {
+        dst: String,
+    }
+    let existing: Vec<ExistingRoute> = serde_json::from_slice(
+        &run_ip(
+            ["-j", "-4", "route", "show", "table", "all"]
+                .map(str::to_owned)
+                .to_vec(),
+        )
+        .await?,
+    )?;
+    let existing = existing
+        .iter()
+        .filter(|route| route.dst != "default")
+        .map(|route| {
+            route
+                .dst
+                .parse::<ipnet::Ipv4Net>()
+                .or_else(|_| route.dst.parse::<Ipv4Addr>().map(ipnet::Ipv4Net::from))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    for rule in policy.routes() {
+        if existing
+            .iter()
+            .any(|prefix| mini_tunnel_agent::subnet::overlaps(*prefix, rule.network))
+        {
+            return Err(format!(
+                "subnet route {} overlaps an existing IPv4 route",
+                rule.network
+            )
+            .into());
+        }
+    }
+    // Linux removes device routes when this nonpersistent TUN is destroyed, including on failure.
+    for rule in policy.routes() {
+        run_ip(vec![
+            "-4".into(),
+            "route".into(),
+            "add".into(),
+            rule.network.to_string(),
+            "dev".into(),
+            interface.clone(),
+            "src".into(),
+            local.clone(),
+        ])
+        .await?;
+        tracing::info!(subnet = %rule.network, gateway = %rule.peer, "installed mesh subnet route");
+    }
+    Ok(())
 }
 
 async fn run_peer_mesh(
@@ -11985,6 +12112,7 @@ mod tests {
                 registry,
                 updates_tx,
                 initial_peers: vec![stale_peer.clone()],
+                subnet_peer_pins: Default::default(),
                 relay_standby: false,
             },
             Duration::from_millis(50),

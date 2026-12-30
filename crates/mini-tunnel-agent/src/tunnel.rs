@@ -896,6 +896,10 @@ pub enum PeerTunnelError {
 /// Injectable boundary that allows the packet pump to be tested without a privileged OS TUN.
 #[allow(async_fn_in_trait)]
 pub trait TunnelPacketIo: Sync {
+    fn subnet_route_peer(&self, _destination: Ipv4Addr) -> Option<Ipv4Addr> {
+        None
+    }
+
     async fn read_outbound_packet(&self) -> Result<Vec<u8>, TunError>;
     async fn write_inbound_packet(
         &self,
@@ -923,6 +927,10 @@ pub trait TunnelPacketIo: Sync {
 }
 
 impl TunnelPacketIo for crate::tun_device::TunDevice {
+    fn subnet_route_peer(&self, destination: Ipv4Addr) -> Option<Ipv4Addr> {
+        self.subnet_route_peer(destination)
+    }
+
     async fn read_outbound_packet(&self) -> Result<Vec<u8>, TunError> {
         crate::tun_device::TunDevice::read_outbound_packet(self).await
     }
@@ -941,13 +949,8 @@ impl TunnelPacketIo for crate::tun_device::TunDevice {
         expected_peer_ipv4: Ipv4Addr,
         expected_peer_ipv6: Option<Ipv6Addr>,
     ) -> Result<(), TunError> {
-        let (source, _) = crate::tun_device::packet_addresses(packet)?;
-        let expected_peer = match source {
-            IpAddr::V4(source) if source == expected_peer_ipv4 => IpAddr::V4(source),
-            IpAddr::V6(source) if Some(source) == expected_peer_ipv6 => IpAddr::V6(source),
-            _ => return Err(crate::tun_device::IpPacketError::UnexpectedSource.into()),
-        };
-        crate::tun_device::TunDevice::write_inbound_ip_packet(self, packet, expected_peer).await
+        self.write_mesh_inbound(packet, expected_peer_ipv4, expected_peer_ipv6)
+            .await
     }
 }
 
@@ -2050,7 +2053,7 @@ async fn pump_mesh_with_quality_interval<T: TunnelPacketIo>(
                     continue;
                 };
                 let peer_key = match destination {
-                    IpAddr::V4(address) => Some(address),
+                    IpAddr::V4(address) => Some(packet_io.subnet_route_peer(address).unwrap_or(address)),
                     IpAddr::V6(address) => ipv6_routes.get(&address).copied(),
                 };
                 if let Some(peer_key) = peer_key

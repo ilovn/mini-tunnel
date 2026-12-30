@@ -324,6 +324,13 @@ jobs:
           sudo "$test_binary" --exact stun::tests::privileged_linux_snat_discovers_server_reflexive_address_on_same_socket --ignored --nocapture
           sudo "$test_binary" --exact stun::tests::privileged_linux_dual_snat_authenticates_quic_peer_on_shared_socket --ignored --nocapture
 
+      - name: Verify Linux subnet routing and gateway authorization
+        if: runner.os == 'Linux'
+        run: |
+          cargo +stable build --locked --bin mini-tunnel
+          sudo timeout 360 unshare --mount --net --propagation private \
+            bash deploy/test-linux-subnet-routing.sh target/debug/mini-tunnel
+
       - name: Run privileged Windows Wintun packet round trip
         if: runner.os == 'Windows'
         shell: pwsh

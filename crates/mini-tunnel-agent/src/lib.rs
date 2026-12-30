@@ -6,6 +6,7 @@ pub mod membership;
 pub mod routing;
 pub mod status;
 pub mod stun;
+pub mod subnet;
 pub mod tun_device;
 pub mod tunnel;
 mod udp_relay;

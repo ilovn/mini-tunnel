@@ -92,6 +92,7 @@ pub struct TunDevice {
     local_ipv4: Ipv4Addr,
     local_ipv6: Option<Ipv6Addr>,
     mtu: usize,
+    subnet: crate::subnet::SubnetPolicy,
 }
 
 impl TunDevice {
@@ -137,6 +138,7 @@ impl TunDevice {
             local_ipv4: config.local_ipv4,
             local_ipv6: config.local_ipv6,
             mtu: usize::from(config.mtu),
+            subnet: crate::subnet::SubnetPolicy::default(),
         })
     }
 
@@ -159,13 +161,58 @@ impl TunDevice {
         self.device.name()
     }
 
+    pub fn set_subnet_policy(&mut self, policy: crate::subnet::SubnetPolicy) {
+        self.subnet = policy;
+    }
+
+    pub fn subnet_route_peer(&self, destination: Ipv4Addr) -> Option<Ipv4Addr> {
+        self.subnet.route_peer(destination)
+    }
+
+    fn validate_mesh_outbound(&self, packet: &[u8]) -> Result<(), IpPacketError> {
+        validate_ip_header(packet, self.mtu)?;
+        if let (IpAddr::V4(source), IpAddr::V4(destination)) = packet_addresses(packet)?
+            && self.subnet.permits_export(source, destination)
+        {
+            return Ok(());
+        }
+        validate_outbound_packet(packet, self.local_ipv4, self.local_ipv6, self.mtu)
+    }
+
+    pub async fn write_mesh_inbound(
+        &self,
+        packet: &[u8],
+        peer_ipv4: Ipv4Addr,
+        peer_ipv6: Option<Ipv6Addr>,
+    ) -> Result<(), TunError> {
+        validate_ip_header(packet, self.mtu)?;
+        let (source, destination) = packet_addresses(packet)?;
+        match (source, destination) {
+            (IpAddr::V4(source), IpAddr::V4(destination))
+                if self
+                    .subnet
+                    .permits_inbound(self.local_ipv4, peer_ipv4, source, destination) =>
+            {
+                self.send_validated(packet).await
+            }
+            (IpAddr::V4(_), IpAddr::V4(_)) => {
+                self.write_inbound_ip_packet(packet, peer_ipv4.into()).await
+            }
+            (IpAddr::V6(_), IpAddr::V6(_)) if peer_ipv6.is_some() => {
+                self.write_inbound_ip_packet(packet, peer_ipv6.expect("checked above").into())
+                    .await
+            }
+            _ => Err(IpPacketError::UnexpectedSource.into()),
+        }
+    }
+
     /// Read one valid local-originated IPv4 or IPv6 packet, dropping malformed and spoofed frames.
     pub async fn read_outbound_packet(&self) -> Result<Vec<u8>, TunError> {
         loop {
             let mut packet = vec![0; self.mtu];
             let length = self.device.recv(&mut packet).await?;
             packet.truncate(length);
-            match validate_outbound_packet(&packet, self.local_ipv4, self.local_ipv6, self.mtu) {
+            match self.validate_mesh_outbound(&packet) {
                 Ok(()) => return Ok(packet),
                 Err(error) => {
                     // The OS can emit interface-local control packets (for example, IPv6 router
@@ -199,6 +246,10 @@ impl TunDevice {
             expected_peer,
             self.mtu,
         )?;
+        self.send_validated(packet).await
+    }
+
+    async fn send_validated(&self, packet: &[u8]) -> Result<(), TunError> {
         if self.device.send(packet).await? != packet.len() {
             return Err(TunError::IncompleteWrite);
         }
