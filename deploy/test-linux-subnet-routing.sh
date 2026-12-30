@@ -75,7 +75,8 @@ retry curl -fsS --max-time 2 --cacert "$work/ca.pem" "$MINI_TUNNEL_COORDINATOR_U
 network=3c5603e4-97cc-4eaf-8efc-82d59987d2e3
 created=$("$binary" network create --name subnet-test --network-id "$network" --cidr 10.77.58.0/24)
 admin=$(awk '/^Admin token / {print $NF}' <<<"$created")
-declare -A addresses devices
+declare -A addresses devices underlay
+underlay=([gateway]=198.18.58.2 [client]=198.18.58.3 [stranger]=198.18.58.4)
 for endpoint in gateway client stranger; do
   invite=$(MINI_TUNNEL_ADMIN_TOKEN="$admin" "$binary" network invite --network-id "$network")
   printf '%s\n' "${invite##* }" > "$work/invite"
@@ -98,7 +99,9 @@ start_mesh() {
   local endpoint=$1
   shift
   ip netns exec "$tag-$endpoint" env MINI_TUNNEL_STATE_DIR="$work/$endpoint" \
-    "$binary" peer tunnel mesh --network-id "$network" --manage-route "$@" \
+    "$binary" peer tunnel mesh --network-id "$network" --manage-route \
+    --candidate "${underlay[$endpoint]}:42000" --tcp-bind 0.0.0.0:42005 \
+    --candidate "tcp://${underlay[$endpoint]}:42005" "$@" \
     >"$work/$endpoint.log" 2>&1 &
   mesh_pid=$!
   children+=("$mesh_pid")

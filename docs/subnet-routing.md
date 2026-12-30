@@ -55,3 +55,18 @@ with the same import. Remove the export from B and restart B to withdraw
 authorization. Remove the import from A and restart A to remove the client
 route. This version applies policy at startup and does not advertise routes
 through the Coordinator.
+
+## Acceptance evidence
+
+The signed Linux x86_64 artifact for commit `79292c5` from
+[CI run 52677836587](https://github.com/ilovn/mini-tunnel/actions/runs/52677836587)
+passed the subnet routing scenario on a Linux host in disposable network
+namespaces. The test used an isolated HTTPS Coordinator, two clients, a
+gateway with scoped NAT, and an HTTP service on a separate LAN segment.
+
+The approved client received the expected HTTP response. The other client
+could ping the gateway but could not open the LAN TCP connection. After
+removing the export and restarting the gateway, the approved client's
+overlay connection recovered and LAN TCP access was denied. The fixture
+publishes explicit UDP and TCP candidates so this policy test does not
+depend on an automatic UDP-only reconnection after gateway restart.
