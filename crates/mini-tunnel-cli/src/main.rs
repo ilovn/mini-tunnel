@@ -5058,6 +5058,7 @@ fn spawn_mesh_membership_refresh_with_period(
                     tokio::spawn(async move {
                         let mut attempt = 0_u32;
                         loop {
+                            let started = std::time::Instant::now();
                             match connect(false).await {
                                 Ok(channel) => {
                                     let update = mini_tunnel_agent::tunnel::MeshPeerUpdate::Add(
@@ -5081,11 +5082,17 @@ fn spawn_mesh_membership_refresh_with_period(
                                     return;
                                 }
                                 Err(error) => {
-                                    eprintln!(
-                                        "new mesh peer {device_id} connection failed: {error}"
+                                    let delay = mini_tunnel_agent::mesh_reconnect_delay(attempt);
+                                    tracing::warn!(
+                                        peer_address = %address,
+                                        %device_id,
+                                        attempt = attempt.saturating_add(1),
+                                        elapsed_ms = started.elapsed().as_millis() as u64,
+                                        retry_in_ms = delay.as_millis() as u64,
+                                        %error,
+                                        "new mesh peer connection failed"
                                     );
-                                    tokio::time::sleep(mini_tunnel_agent::reconnect_delay(attempt))
-                                        .await;
+                                    tokio::time::sleep(delay).await;
                                     attempt = attempt.saturating_add(1);
                                 }
                             }

@@ -332,6 +332,12 @@ pub fn reconnect_delay(attempt: u32) -> Duration {
     Duration::from_millis(sample % (ceiling_ms + 1))
 }
 
+/// Bound the idle time between mesh redials while preserving jitter.
+#[must_use]
+pub fn mesh_reconnect_delay(attempt: u32) -> Duration {
+    reconnect_delay(attempt.min(4))
+}
+
 trait AsyncPeerIo: AsyncRead + AsyncWrite + Send + Unpin {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin> AsyncPeerIo for T {}
 
@@ -3299,6 +3305,7 @@ mod tests {
     fn reconnect_backoff_is_bounded() {
         for attempt in 0..100 {
             assert!(reconnect_delay(attempt) <= Duration::from_secs(30));
+            assert!(mesh_reconnect_delay(attempt) <= Duration::from_secs(8));
         }
     }
 

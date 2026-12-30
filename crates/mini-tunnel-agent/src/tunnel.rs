@@ -689,7 +689,7 @@ fn spawn_reliable_fallback_task(
     AbortOnDropTask(Some(tokio::spawn(async move {
         let mut attempt = 0_u32;
         loop {
-            tokio::time::sleep(crate::reconnect_delay(attempt)).await;
+            tokio::time::sleep(crate::mesh_reconnect_delay(attempt)).await;
             attempt = attempt.saturating_add(1);
             match connector(true).await {
                 Ok(candidate) => {
@@ -1786,7 +1786,7 @@ async fn receive_mesh_peer(receiver: MeshPeerReceiver) {
         let connector = connector.as_ref().expect("checked above");
         let mut attempt = 0_u32;
         loop {
-            tokio::time::sleep(crate::reconnect_delay(attempt)).await;
+            tokio::time::sleep(crate::mesh_reconnect_delay(attempt)).await;
             attempt = attempt.saturating_add(1);
             match (connector)(force_reliable).await {
                 Ok(reconnected) => {
