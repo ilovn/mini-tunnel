@@ -32,6 +32,7 @@ use mini_tunnel_protocol::{
 use serde::Deserialize;
 use uuid::Uuid;
 
+mod mcp;
 mod peer_doctor;
 #[cfg(windows)]
 mod windows_service_runtime;
@@ -77,6 +78,11 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Expose local diagnostics and configuration helpers over MCP stdio.
+    Mcp {
+        #[command(subcommand)]
+        command: McpCommand,
+    },
     /// Run or inspect the coordination service.
     Coordinator {
         #[command(subcommand)]
@@ -107,6 +113,12 @@ enum Command {
         #[arg(long)]
         config: PathBuf,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum McpCommand {
+    /// Start the local Model Context Protocol server over stdin/stdout.
+    Serve,
 }
 
 #[derive(Debug, Subcommand)]
@@ -1127,6 +1139,9 @@ fn read_invite_token_file(path: &Path) -> Result<String, String> {
 
 async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match cli.command {
+        Command::Mcp {
+            command: McpCommand::Serve,
+        } => mcp::serve().await?,
         Command::Coordinator { command } => match command {
             CoordinatorCommand::Serve {
                 listen,

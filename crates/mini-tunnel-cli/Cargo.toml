@@ -23,6 +23,7 @@ quinn.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+schemars = "1.2.3"
 tokio.workspace = true
 tracing-subscriber.workspace = true
 tracing.workspace = true
@@ -30,6 +31,7 @@ uuid.workspace = true
 if-addrs.workspace = true
 ipnet.workspace = true
 libc.workspace = true
+rmcp = { version = "3.17.1", default-features = false, features = ["macros", "server", "transport-io"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-service = "0.8.1"
@@ -39,3 +41,4 @@ windows-sys = { version = "0.61.2", features = ["Win32_System_Console"] }
 axum-server.workspace = true
 rcgen.workspace = true
 rustls.workspace = true
+rmcp = { version = "3.17.1", default-features = false, features = ["client", "macros", "server", "transport-io"] }

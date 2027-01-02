@@ -4,6 +4,8 @@ A minimal, peer-to-peer virtual network tunnel. The design baseline is in [`docs
 
 Linux mesh peers can opt in to [IPv4 subnet routing](docs/subnet-routing.md) to reach a LAN behind an explicitly authorized gateway.
 
+AI clients can use the local stdio [MCP server](docs/mcp.md) for peer status, subnet-rule validation, and safe service-config snippets.
+
 ## Current status
 
 Implemented: coordinator health/state and enrollment, stable Ed25519 identities, signed discovery candidates, authenticated QUIC/UDP and TLS/TCP peer channels, STUN mapped candidates, IPv4/IPv6 L3 TUN mesh with bounded packet fragmentation, and optional ticket-authorized opaque TCP and UDP relays. UDP relay carries encrypted QUIC datagrams through a bounded session header and the Quinn adapter caps inner UDP payloads at 1208 bytes. Each network derives a stable ULA `/64` from its network UUID and each member's unique IPv4 lease; no extra coordinator wire field is required. The default TUN MTU is 1280 bytes; QUIC datagrams remain bounded by path size and larger packets are split into authenticated frames then reassembled under per-peer count, byte, and expiry limits.
